@@ -124,3 +124,13 @@ __pycache__/
 
 # Android platform-tools for xl on a Mac (tools/macos-bin/README.md): not part of the repository
 /tools/macos-bin/platform-tools
+
+# veux port: agent instructions and the tracker skill are tracked.
+!/AGENTS.md
+!/CLAUDE.md
+!/.claude/
+# Never tracked: secrets, the tracker CLI and its offline queue.
+.env
+.env.*
+cli.mjs
+TRACKER_QUEUE.md
