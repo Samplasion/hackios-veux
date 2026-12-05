@@ -1,0 +1,12 @@
+# tools/metal-run.sh's device arguments for veux (SM6375, Adreno 619): the kernel on an A78 with all cores and their
+# clocks, the GPU rail voted and the 3D core at 650 MHz from its own PLL (hakios.adreno.c gpu_rail=, gpu_mhz=), touch
+# and buttons. fb_hz stays 60 until fb_measure=1 has read the panel's own rate.
+bootcpu=7
+cpus=8
+cpufreq=1
+veux_touch=3
+buttons=1
+gpu_rail=0x100
+gpu_mhz=650
+fb_hz=60
+fb_threads=6

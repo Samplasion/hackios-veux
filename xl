@@ -238,6 +238,10 @@ run() { # run <oem command> <label>
 		esac
 		local dev=${DEVICE:-moto-g85}
 		[ -f "devices/$dev/soc.args" ] && args="$args $(tr '\n' ' ' < "devices/$dev/soc.args")"
+		# the modem's (modem.args) only with modem=1: the kernel keeps 607 characters of the command line (XNU's
+		# BOOT_LINE_LENGTH), and a Metal run's arguments with them all did not fit
+		case " $args " in *" modem=1 "*) [ -f "devices/$dev/modem.args" ] && args="$args $(tr '\n' ' ' < "devices/$dev/modem.args")" ;; esac
+		[ ${#args} -gt 450 ] && echo "xl: the arguments are ${#args} characters; with the loader's own (about 150) more than 607 is cut off"
 		xnuloader/mkpayload.py -o run-payload.bin kernel=$K ${rd:+ramdisk=$rd} --cmdline "loader_return_after=${XL_SECS:-8} epoch=$(date +%s) sb_delay=${XL_SB_DELAY:-8} $args" >/dev/null || return 1
 		FB_TIMEOUT=30 fb stage run-payload.bin | grep -q OKAY || { echo "xl: upload failed"; return 1; }
 	fi
