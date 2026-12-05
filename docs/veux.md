@@ -112,10 +112,14 @@ Differences that need porting work:
      `xnuloader/mkpayload.py`: `loader.efi` (built from source, placeholder identity, no `logdump`
      write), `prebuilt/hakios-kernel`, ramdisk `prebuilt/userland/hello`, command line `-v` plus the
      `soc.args` above; `mkxnuimg.py --device veux -p`. On `boot_b`: kernel log text on the screen
-     (seen by the user; no photo or log kept yet). It ends in a kernel panic right after a line
-     about failing to launch launchd (user's reading; exact text not kept). The prebuilt kernel's
-     strings hold `load_init_program: attempting to load /sbin/launchd` and `Process 1 exec of
-     launchd.release failed, errno %d`. veux has a raw `logdump` partition (64 MiB).
+     (seen by the user; no photo or log kept yet). Read from a photo of the screen (not kept): `hakios-kernel: version
+     2.3.4-hakios-darwin22.5-g02e48a23-dirty` (Darwin 22.5.0, xnu-8796.121.2); boot args `debug=0x8
+     cpus=1 rd=md0 hakios_kver=... -v` plus the `soc.args`; `MiniIOMobileFramebuffer: display 1125x2436 on
+     a panel of 1080x2400 (4320 bytes per row)`, 60 Hz; `BSD root: md0`; `load_init_program: attempting
+     to load /sbin/launchd`; `pid 1 exited -- no exit reason available -- (signal 0, exit 0)`; then
+     `panic(cpu 0 ...): initproc failed to start -- no exit reason available -- (signal 0, exit status
+     0)`. PID 1 is `hello`, which exits with status 0: the kernel ran it and panics because init
+     returned. Its own output is not on the screen in the photo. veux has a raw `logdump` partition (64 MiB).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
