@@ -143,7 +143,13 @@ Differences that need porting work:
      GPIO 44 and 51 inputs reading 0; nothing answers at `0x5d`. After GPIO 51 (avdd) and 44 (dvdd)
      driven high and reset low 10 ms then high, 150 ms: SDA/SCL read 1, and the chip answers:
      ID at `0x4022` `39 38 39 36` (ASCII "9896"), event header at `0x4180`
-     `00 01 00 00 00 00 00 01` (sum good). GPIO 22 (interrupt) reads 0. Also on screen: `No
+     `00 01 00 00 00 00 00 01` (sum good). GPIO 22 (interrupt) reads 0.
+   - `veux_touch=2` (reports read, acked with `{0x41,0x80,0x00}`, logged; 2026-12-05, photo not kept):
+     one finger dragged, then two held, then lifted. Contacts like `bytes 02 00 06 f7 1d 74 09 45`:
+     `[0]` id `>> 4`, type `& 15` (2 for a finger), x big-endian at 2 (`0x06f7` = 1783), y at 4
+     (`0x1d74` = 7540); a second finger `12 01 11 1f 24 e3 ...` is id 1, x 4383, y 9443. `all up` when
+     lifted; no bad sums seen. Values above 1080 and 2400 fit the device tree's 8640 x 19200 range,
+     not yet checked at the screen's corners. Also on screen: `No
      _nvramController`, `initializeVariables failed, ret=0xe00002d8`; kernel buffer:
      `initialize_screen: b=85200000, w=00000438, h=00000960, r=000010E0`, `pe_arm_map_interrupt_controller:
      failed to find the interrupt-controller`, `pe_arm_init_debug: failed to find cpu-debug-interface`,
