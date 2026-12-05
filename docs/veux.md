@@ -124,7 +124,11 @@ Differences that need porting work:
      init lists `/dev` (`/dev/md0`, `/dev/rmd0`, `/dev/hakios-touch`, `/dev/hakios-audio` among them),
      then `[ ok ] devfs is mounted on /dev`, `/dev/zero`, `/dev/null`, `/dev/random`, `wall clock is
      running`; `== 22 checks, 10 failed ==`, `init: up to 32768 vnodes`, `== init: done ==`, then the
-     kernel message buffer. Which 10 checks failed is above the photo. Also on screen: `No
+     kernel message buffer. The failed checks (read by the user): mount a memory filesystem on `/private/var`, create the
+     directories of the data volume, walk our image, follow a symlink, creating a file gives EROFS,
+     read a 300 KB file, seek and read, mmap the file, exec a second program from the image; the tenth
+     was not seen. All need init's own image (`userland/build.sh`: `etc/motd`, `share/pattern.bin`,
+     `/private/var`, `/tmp`), which this ramdisk (the `init` binary alone) does not have. Also on screen: `No
      _nvramController`, `initializeVariables failed, ret=0xe00002d8`; kernel buffer:
      `initialize_screen: b=85200000, w=00000438, h=00000960, r=000010E0`, `pe_arm_map_interrupt_controller:
      failed to find the interrupt-controller`, `pe_arm_init_debug: failed to find cpu-debug-interface`,
