@@ -348,7 +348,15 @@ static void hc_take_back(const char *when);
 static void
 write_logs(const char *klog, uint64_t klog_len)
 {
+#ifdef XNU_LOG_TO_DISK
 	efi_block_io *bio = find_log_partition();
+#else
+	/*
+	 * veux: nothing is written to the phone's storage without asking the user first (AGENTS.md), so
+	 * the log goes to the screen as on QEMU unless the build defines XNU_LOG_TO_DISK.
+	 */
+	efi_block_io *bio = NULL;
+#endif
 
 	compose_logs(klog, klog_len);
 	if (bio == NULL) {
