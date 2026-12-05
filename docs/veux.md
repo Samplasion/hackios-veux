@@ -229,7 +229,7 @@ Differences that need porting work:
      table, 2208 MHz` (the A78 group, first run of `cpufreq_blair`). Frames through the GPU: 25 to 35 a
      second at best, 2 to 11 at worst, about 5 ms each in the framebuffer driver (25 to 40 ms with `-v`,
      whose console drew over every frame). 118 finger lines; a configuration request acknowledged. The
-     driver still says the GPU clock is 0 MHz. The run did not come back at its end (watchdog reset).
+     driver still says the GPU clock is 0 MHz. The log stops near the end because the phone was unplugged from USB during the run (user report).
      User report: the wallpaper renders after a couple of minutes, quite a bit faster than before, not
      usable day to day; About shows `VEUXRN11P5G`.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
@@ -239,6 +239,22 @@ Differences that need porting work:
 5. GPU: malmo's `gpu=1` Adreno 619 freedreno path, CPU rendering as fallback; then Metal (references:
    Pixel 4a Adreno 618 HakiOS Metal plug-in, `oosexgang/hakios-metal`).
 6. Wi-Fi (WCN3990, malmo's ath10k shim), haptics (AW8624), audio (amp chip first).
+
+Steps 1 to 5 reached (2026-12-05): iOS boots from RAM to the home screen, touch and buttons work, the
+GPU draws through freedreno. From here (the user's plan, 2026-12-05):
+
+1. Rendering speed: more CPU cores (`cpus=N`), the GPU clock above the bring-up's 300 MHz.
+2. Metal on the Adreno 619 (references above).
+3. Touch: contacts at the screen's edge (ios-sweet patch 0071).
+4. Booting from the phone's storage instead of a RAM upload (asks before anything is written).
+5. Battery level from the fuel gauge.
+6. Audio.
+7. Haptics (AW8624).
+8. Bluetooth.
+9. Cellular.
+10. Wi-Fi (WCN3990, malmo's ath10k shim).
+11. NFC.
+12. Camera.
 
 ## Risks
 
