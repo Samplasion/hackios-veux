@@ -15,6 +15,9 @@ CXXFLAGS  ?= -O2 -g
 # `override`: a CXXFLAGS given on the command line replaces the variable, and the flags below used to go with it
 # (make test CXXFLAGS=-O1 then found no headers)
 override CXXFLAGS += -std=c++17 -Wall -Wextra -Werror -Iinclude
+# the Adreno it is for (include/hakios-metal/a6xx.hpp): 0x06030500 the A635 (redwood), 0x06010901 the A619 (veux, malmo)
+CHIP      ?= 0x06030500
+override CXXFLAGS += -DHAKIOS_METAL_CHIP=$(CHIP)
 SAN       ?=
 ifneq ($(SAN),)
 override CXXFLAGS += -fsanitize=$(SAN) -fno-omit-frame-pointer
@@ -92,7 +95,7 @@ ios: out/ios/libhakios-metal.a $(if $(wildcard $(IR3_CMDLINE_C)),out/ios/hakios-
 darwin: ios
 
 # with MESA=1 the compiler goes to the phone too, against the iOS build of Mesa's libraries (IOS_MESA_BUILD, tools/compiler.mk)
-IOS_CXXFLAGS = -std=c++17 -O2 -Wall -Wextra -Werror
+IOS_CXXFLAGS = -std=c++17 -O2 -Wall -Wextra -Werror -DHAKIOS_METAL_CHIP=$(CHIP)
 IOS_LIBS     =
 ifneq ($(strip $(MESA)),)
 IOS_CXXFLAGS += -DHAKIOS_METAL_MESA $(HAKIOS_METAL_IOS_MESA_CXXFLAGS)

@@ -18,7 +18,7 @@ MESA_BUILD ?= $(MESA_HOST)/build
 
 # The chip id the fixtures are assembled for: the phone's Adreno 7c+ Gen 3
 # (A635). Mesa's table matches it through its 0xffff06030500 wildcard row.
-CHIP_ID    ?= 0x06030500
+CHIP_ID    ?= $(or $(CHIP),0x06030500)
 
 # Mesa's headers want the same -D flags its own objects were compiled with
 # (HAVE_* for what the host has, _GNU_SOURCE, and so on): a header compiled
