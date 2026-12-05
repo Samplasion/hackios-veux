@@ -17,7 +17,7 @@ driver GOODIX
 driver GT9896
 	file    bsd/dev/hakios.gt9896.c
 	help    the touch screen of the Redmi Note 11 Pro 5G (veux): a Goodix GT9896 on I2C, serial engine 8
-	help    (veux_touch=1: a look, reading only)
+	help    (veux_touch=1: a look, reading only; 2: the reports, acknowledged and logged)
 
 driver BUTTONS
 	file    bsd/dev/hakios.buttons.c

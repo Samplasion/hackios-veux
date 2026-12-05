@@ -29,6 +29,12 @@
  *                  on, its reset pulsed (low 10 ms, high, 150 ms), and it is read again. Writes go
  *                  to the six GPIOs' registers only: nothing is written to the chip, and nothing to
  *                  any storage.
+ *   veux_touch=2   ... and then the reports: the interrupt line looked at every 8 ms (touch_poll_us=N:
+ *                  every N microseconds); when it is low, the header and the contacts read, both
+ *                  sums checked, and the event status written back to zero (the ack, the only write
+ *                  to the chip); every contact logged with its raw id, x and y, nothing posted yet.
+ *                  A header with bit 6 (a request of the firmware's) is not acknowledged: nothing
+ *                  here can serve one. After 50 reports in a row that fail, the loop gives up.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -276,10 +282,137 @@ regs_read(uint16_t reg, uint8_t *values, unsigned count)
 	return answered;
 }
 
+static bool
+regs_write(uint16_t reg, const uint8_t *values, unsigned count)
+{
+	bool answered;
+
+	if (!bus_take()) {
+		return false;
+	}
+	i2c_start();
+	answered = i2c_write(GT_ADDRESS << 1) && i2c_write((uint8_t)(reg >> 8)) && i2c_write((uint8_t)reg);
+	for (unsigned i = 0; answered && i < count; i++) {
+		answered = i2c_write(values[i]);
+	}
+	i2c_stop();
+	bus_give_back();
+	return answered;
+}
+
 /* ---- the chip -------------------------------------------------------------------------------------- */
 
 #define GT_REG_ID               0x4022
 #define GT_REG_EVENT            0x4180
+#define GT_REG_POINTS           0x4188
+#define GT_MAX_CONTACTS         10
+
+static uint32_t poll_us = 8000;
+
+static unsigned
+be16(const uint8_t *p)
+{
+	return (unsigned)p[0] << 8 | p[1];
+}
+
+/* the last two bytes are the big-endian sum of the ones before */
+static bool
+sum_good(const uint8_t *buf, unsigned len)
+{
+	unsigned sum = 0;
+
+	for (unsigned i = 0; i + 2 < len; i++) {
+		sum += buf[i];
+	}
+	return (sum & 0xffff) == be16(buf + len - 2);
+}
+
+static bool
+ack(void)
+{
+	static const uint8_t zero = 0;
+
+	return regs_write(GT_REG_EVENT, &zero, 1);
+}
+
+/* one report: 1 read and acknowledged, 0 nothing new, -1 bad */
+static int
+one_report(void)
+{
+	uint8_t head[8], points[GT_MAX_CONTACTS * 8 + 2];
+	unsigned n;
+
+	if (!regs_read(GT_REG_EVENT, head, sizeof(head))) {
+		return -1;
+	}
+	if (!(head[0] & 0x80)) {
+		if (head[0] & 0x40) {
+			say("gt9896: the firmware asks for something (header %02x): not served, not acknowledged\n", head[0]);
+			return -1;
+		}
+		return 0;
+	}
+	if (!sum_good(head, sizeof(head))) {
+		say("gt9896: header %02x %02x %02x %02x %02x %02x %02x %02x: bad sum\n", head[0], head[1], head[2], head[3],
+		    head[4], head[5], head[6], head[7]);
+		return -1;
+	}
+	n = head[2] & 15;
+	if (n > GT_MAX_CONTACTS) {
+		say("gt9896: %u contacts: more than %u\n", n, GT_MAX_CONTACTS);
+		ack();
+		return -1;
+	}
+	if (n != 0) {
+		if (!regs_read(GT_REG_POINTS, points, n * 8 + 2) || !sum_good(points, n * 8 + 2)) {
+			say("gt9896: the %u contacts: unreadable or bad sum\n", n);
+			ack();
+			return -1;
+		}
+	}
+	if (!ack()) {
+		say("gt9896: the ack was not acknowledged\n");
+		return -1;
+	}
+	if (n == 0) {
+		say("gt9896: all up\n");
+	}
+	for (unsigned i = 0; i < n; i++) {
+		const uint8_t *p = points + i * 8;
+
+		say("gt9896: contact id %u type %u x %u y %u, bytes %02x %02x %02x %02x %02x %02x %02x %02x\n", p[0] >> 4,
+		    p[0] & 15, be16(p + 2), be16(p + 4), p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7]);
+	}
+	return 1;
+}
+
+static void
+reports(void)
+{
+	unsigned bad = 0, good = 0;
+
+	PE_parse_boot_argn("touch_poll_us", &poll_us, sizeof(poll_us));
+	if (poll_us < 1000) {
+		poll_us = 1000;
+	}
+	say("gt9896: level 2: reports, the interrupt line looked at every %u us\n", poll_us);
+	for (;;) {
+		if (!level_of(PIN_INT)) {
+			int r = one_report();
+
+			if (r < 0) {
+				if (++bad >= 50) {
+					say("gt9896: 50 bad reports in a row: given up after %u good ones\n", good);
+					return;
+				}
+			} else if (r > 0) {
+				bad = 0;
+				good++;
+			}
+		}
+		delay_for_interval(poll_us, NSEC_PER_USEC);
+	}
+}
 
 static bool
 look(const char *when)
@@ -309,7 +442,8 @@ static void
 gt9896_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
-	say("gt9896: level %u: a look, writing nothing to the chip\n", level);
+	say("gt9896: level %u: %s\n", level, level == 1 ? "a look, writing nothing to the chip" :
+	    "a look, then the reports, acknowledged and logged");
 	show_pins("as the bootloader left them");
 	if (!look("as found")) {
 		say("gt9896: avdd (gpio%u) and dvdd (gpio%u) on, reset (gpio%u) low 10 ms, then high\n", PIN_AVDD, PIN_DVDD,
@@ -322,7 +456,14 @@ gt9896_thread(__unused void *parameter, __unused wait_result_t result)
 		drive(PIN_RESET, true);
 		wait_ms(150);
 		show_pins("after power and reset");
-		look("after power and reset");
+		if (!look("after power and reset")) {
+			say("gt9896: done\n");
+			thread_terminate(current_thread());
+			return;
+		}
+	}
+	if (level >= 2) {
+		reports();
 	}
 	say("gt9896: done\n");
 	thread_terminate(current_thread());
@@ -336,8 +477,8 @@ hakios_gt9896_init(void)
 	if (!PE_parse_boot_argn("veux_touch", &level, sizeof(level)) || level == 0) {
 		return;
 	}
-	if (level > 1) {
-		level = 1;
+	if (level > 2) {
+		level = 2;
 	}
 	if (kernel_thread_start(gt9896_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
