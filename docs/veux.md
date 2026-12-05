@@ -19,6 +19,40 @@ listed beside it. Check each one against your own phone's live device tree befor
 | Other | IR blaster (`ir-spi-led`), Goodix fingerprint | Mu-Silicium `veux.dts` |
 | UEFI | Mu-Silicium `Platforms/Xiaomi/veuxPkg`: FD at `0x9FC00000` size `0x300000`, Android boot image header v3, gzip kernel, appended DTB | Mu-Silicium `Resources/Configs/veux.toml` |
 
+## Board check against malmo (from Mu-Silicium `veux.dts`, 2026-12-05)
+
+Done with Mu-Silicium's `Resources/DTBs/veux.dts` compiled with `dtc` and fed to
+`tools/new-device.py veux --fdt` (output kept outside the repo). Redo it with the phone's own tree
+(`tools/new-device.py veux --adb`) once the phone is rooted. That tree came from another unit
+(`board_id=S88006AA1`, `hwversion=16.19.0`), so it may differ from this phone.
+
+Same as malmo, so the loader's `platform_malmo` fits without changes. `xnuloader/loader.c` picks it
+from the splash framebuffer address:
+
+| Item | veux | malmo (`xnuloader/loader.c`) |
+| --- | --- | --- |
+| Splash framebuffer | `0x85200000` | `0x85200000` (selects `platform_malmo`) |
+| GIC distributor / redistributor | `0xf200000` / `0xf240000` | `0x0F200000` / `0x0F240000` |
+| Cores | cpu@0..500 `capacity-dmips-mhz` `0x1a1` (A55), cpu@600..700 `0x400` (A78) | `small_cores = 0x3f`, `core_shift = 8` |
+| UEFI FD | `0x9FC00000`, size `0x300000` | same (`mkxnuimg.py` `moto-g85`); boot header v3 on veux, v4 on malmo |
+
+`soc.args` from the tree: `soc_ipa_base=0x5840000 soc_gsi_base=0x5804000 soc_ipcc=0x208000
+soc_apps_smmu=0xc600000 modem_ipa_fw_at=0x8b610000 soc_smem=0x80900000 soc_imem=0xc000000
+soc_ipa_stream=0x4a0 soc_ipa_stream_uc=0x4a2 soc_pas_mpss=0x4 soc_pas_ipa=0xf soc_ipa_fw=ipa_fws`.
+`soc_aoss`, `soc_rsc` and `soc_cmd_db` are missing because SM6375 uses RPM-SMD (`qcom,rpm-smd`), not
+RPMh. The modem region is called `mpss_wlan@8b800000`, not `mpss`, so `soc_mpss_mem` is missing
+too. Only `drivers/modem/hakios.mpss.c` (cellular) reads these four.
+
+Differences that need porting work:
+
+| Part | veux | malmo / current driver |
+| --- | --- | --- |
+| Touch | `goodix,gt9896` at I2C `0x5d` on `i2c@4c88000`; reset GPIO 21, IRQ GPIO 22 | `drivers/input/hakios.goodix.c` is redwood's SPI GT9916/FT3680 driver |
+| Haptics | `awinic,aw8624_haptic` at I2C `0x5a` on `i2c@4a80000`; reset GPIO 2, IRQ GPIO 3 | `hakios.haptic.c`: AW86927 at `0x5a` on `i2c@4c88000` (SE8). The SE8 I2C code can be reused for veux touch |
+| Speaker amp | `aw882xx_smartpa` at `0x34`/`0x35` or `fs19xx` at `0x36`/`0x37`, on `i2c@4c90000` | `hakios.speaker.c`: FourSemi FS1815 |
+| Wi-Fi board data | from the phone | `bdwlan_malmo_ipa.bin` hardcoded in `hakios.wifi.c`, `hakios.wlfw.c`, `userland/build.sh` |
+| Identity | | `MALMOMOTOG85` serial in `xnuloader/loader.c` |
+
 ## Base and borrowed parts
 
 - Base: `pixelpixys/hakios-malmo`, branch `backup/pre-common-2026-11-24` (Moto G85, SM6375, iOS 16.5,
