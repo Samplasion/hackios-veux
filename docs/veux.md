@@ -205,6 +205,13 @@ Differences that need porting work:
      shader (segment `b02` at the region's start). 20: the command processor runs: "THE 3D CORE TAKES
      COMMANDS". 21: out of secure mode (`rbbm_secvid_trust_cntl` 0); the core writes `0x600dc0de`
      into our memory on command.
+   - iOS with `gpu=1` (2026-12-05, RAM: `system.apfs` uploaded, `-v bootcpu=7 gpu=1 veux_touch=3
+     buttons=1`, `XL_SECS=240`, `root.apfs` built with `GL=1`): "THE GPU IS ON for the system to draw
+     with"; CoreAnimation gets "OpenGL ES 3.2 Mesa 25.0.7; FD619" (freedreno on the Adreno 619) through
+     `hakios-gl` (8 of 8 `EAGLContext` methods replaced). HakiosGPU submissions run, the GPU working
+     about 3 to 9 ms on each. GPU sensors 32.4 to 33.6 degrees. The periodic line says "its clock is
+     set to 0 MHz" (`core_khz`), though step 17 sets gfx3d to 300 MHz: not explained yet. The run
+     returned cleanly after 240 s (`logs/174605-run.log`, not kept in the repo).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
