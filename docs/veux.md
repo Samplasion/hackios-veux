@@ -87,6 +87,21 @@ Differences that need porting work:
      `veux.fdf`), which maps every gap in the RAM partitions that the memory map does not list as
      `EfiConventionalMemory`. Likely cause: a reserved region missing from veux's `MemoryMapLib`
      becomes usable RAM, and the first allocation there faults.
+   - Second break: Mu-Silicium `debde7c4` "Qcom: Remove useless Drivers" (2026-08-21) drops
+     `QcomWDogDxe` and `FontDxe` from veux's `APRIORI.inc` and `QcomMpmTimerDxe` and `MinidumpTADxe`
+     from `DXE.inc`. Built with them restored it boots (Silicium logo).
+   - Third break, from a second `git bisect` (`96615491` good, `e51cd877` bad; every step built with
+     the pre-`8c321aab` `RamManagerDxe` and the `debde7c4` drivers restored): first bad commit is
+     `750c219e` "Update Binaries Submodule" (2026-08-21), Binaries `7fb4f50f` to `b36d6529`. For veux
+     that is Binaries `c18770c2` "Remove useless Patches": `ClockDxe.patched.efi` loses its second
+     patch (LPM callbacks removed), and `MinidumpTADxe.inf` switches from `MinidumpTADxe.patched.efi`
+     to the unpatched `MinidumpTADxe.efi`. Black screen, then crash dump mode. Upstream had already
+     dropped `MinidumpTADxe` in `debde7c4`; restoring it is what breaks. `e51cd877` built with the
+     pre-`8c321aab` `RamManagerDxe` plus `QcomWDogDxe`, `FontDxe` and `QcomMpmTimerDxe` restored, and
+     without `MinidumpTADxe`, boots to the Silicium logo (2026-12-05).
+   - Pitfall: an `INF` listed only in `APRIORI.inc` sets load order but is not put in the FV. A
+     driver added there must also be listed in the FV body (`DXE.inc`). Check the built
+     `FVMAIN.Fv` for the driver's GUID: it must appear twice (APRIORI list and the file itself).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
