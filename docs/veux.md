@@ -135,7 +135,9 @@ Differences that need porting work:
      `ufs_write=1` (2026-12-05, user's reading): one check failed, "create the directories of the data
      volume". It reads `etc/var.skel`, the data volume's template (`sysimage/mkvarskel.py`, from the
      Darwin image), which this root does not carry. So the memory filesystem, file reads, seek, mmap,
-     fork, exec and the `/tmp` file tests pass on veux. Also on screen: `No
+     fork, exec and the `/tmp` file tests pass on veux.
+   - The same with the kernel built from source on macOS (`xnu/apply.sh`, `xnu-deps/setup.sh`,
+     `tools/make-kernel.sh`; 25 drivers, 16.9 MB): same result, one check failed (2026-12-05). Also on screen: `No
      _nvramController`, `initializeVariables failed, ret=0xe00002d8`; kernel buffer:
      `initialize_screen: b=85200000, w=00000438, h=00000960, r=000010E0`, `pe_arm_map_interrupt_controller:
      failed to find the interrupt-controller`, `pe_arm_init_debug: failed to find cpu-debug-interface`,
