@@ -1561,7 +1561,7 @@ step_zap_signature(void)
 	uint64_t header = 0, answer = ~0ull;
 	int32_t result;
 
-	announce("find the zap shader's header, fw/gen6_3_25_0_zap.mdt, in the small image that came with the kernel");
+	announce("find the zap shader's header (fw/<adreno_zap>.mdt) in the small image that came with the kernel");
 	if (!zap_header(&header)) {
 		return false;
 	}

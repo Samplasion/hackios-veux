@@ -187,7 +187,24 @@ Differences that need porting work:
      `reg` `0x8b61a000` size `0x2000` (the node is named `@8aa1a000`); free up to `mpss_wlan` at
      `0x8b800000`. `hakios.adreno.c` takes `adreno_zap=a615_zap adreno_zap_memory=0x8b61a000`
      (`devices/veux/soc.args`). The metadata goes at region + `0x10000` (`0x8b62a000`), as on malmo:
-     outside any reserved region; unchecked on veux. Built, not run.
+     outside any reserved region; TrustZone takes it there (step 12 below).
+   - `bootcpu=7` works: the kernel runs on core `0x700` (an A78), the loader answers during runs, logs
+     come back live. After about six boots of `boot_b` without a good-boot mark the bootloader falls back
+     to slot `a`; `XL_BOOT_SLOT=b` makes `xl` run `fastboot set_active b` and reboot into the loader.
+   - Adreno bring-up, `adreno=1` to `adreno=21`, one RAM run each (2026-12-05, `-v bootcpu=7`, root
+     `root.apfs` alone, so each run ends in the expected `Process 1 exec of /sbin/launchd failed`
+     after the steps): every step done.
+     1: gcc `ddrss_gpu_axi` `0x80000000`; RPMh has no `gfx.lvl`, `cx.lvl`, `mx.lvl` names.
+     2: fuses speed bin `0xb1` (177), gaming bin `0xe0` (1): Adreno619v2, chipid `0x06010901`.
+     4: CX on (`cx_gdscr` `0xf8222000`). 6: the GMU wrapper's counter at 19198909 Hz.
+     8: SMMU `idr0` `0x48016603`, 3 stream match registers, 5 contexts.
+     11: TrustZone answers; its "supported" list is empty for every image.
+     12: TrustZone accepts the `a615_zap` signature (metadata at `0x8b62a000`).
+     17: 3D core powered by SPTPRAC alone (`gx_gdscr` `0xf8222000`, gfx3d 300 MHz).
+     18: `a630_sqe.fw` loaded, SMMU context 0 set up. 19: TrustZone authenticates and starts the zap
+     shader (segment `b02` at the region's start). 20: the command processor runs: "THE 3D CORE TAKES
+     COMMANDS". 21: out of secure mode (`rbbm_secvid_trust_cntl` 0); the core writes `0x600dc0de`
+     into our memory on command.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
