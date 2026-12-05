@@ -1677,6 +1677,24 @@ hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
 	if ([function respondsToSelector:@selector(label)]) {
 		label = [function label];
 	}
+	/*
+	 * A vertex function of a pipeline CoreAnimation makes at run time whose fragment function the library does not have:
+	 * the fragment stage is the nearest variant (hm_ca_nearest), which may read varyings more than the one asked for, so
+	 * the vertex stage is that variant's partner, not the one its own label names. By label, PBGRAXm_TcimBvcmA2Xhf_Icir got
+	 * VfxXh beside TcimBvcmA2Xhfcx_Icir, the link refused it ("reads varying slot 33 (VAR1), which the vertex stage does
+	 * not write") and CoreAnimation aborted the window server (veux, logs/200531-run.log).
+	 */
+	if (vertex && pipeline != nil && hm_ca_pipelines[pipeline] == nil && [pipeline hasPrefix:@"com.apple.coreanimation.draw."]) {
+		NSString *spec = [pipeline substringFromIndex:[@"com.apple.coreanimation.draw." length]];
+		NSRange under = [spec rangeOfString:@"_"];
+		NSString *frag = under.location != NSNotFound ?
+			[@"com.apple.coreanimation.frag." stringByAppendingString:[spec substringFromIndex:NSMaxRange(under)]] : nil;
+		NSString *near = frag != nil && hm_ca_variants[frag] == nil ? hm_ca_nearest(frag) : nil;
+
+		if (near != nil && hm_ca_frag_vert[near] != nil) {
+			label = hm_ca_frag_vert[near];
+		}
+	}
 	if (label != nil && (variant = hm_ca_variants[label]) != nil) {
 		chosen = label;
 	} else if (pipeline != nil && hm_ca_pipelines[pipeline] != nil) {
