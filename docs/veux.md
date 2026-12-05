@@ -137,7 +137,13 @@ Differences that need porting work:
      Darwin image), which this root does not carry. So the memory filesystem, file reads, seek, mmap,
      fork, exec and the `/tmp` file tests pass on veux.
    - The same with the kernel built from source on macOS (`xnu/apply.sh`, `xnu-deps/setup.sh`,
-     `tools/make-kernel.sh`; 25 drivers, 16.9 MB): same result, one check failed (2026-12-05). Also on screen: `No
+     `tools/make-kernel.sh`; 25 drivers, 16.9 MB): same result, one check failed (2026-12-05).
+   - Touch probe, `drivers/input/hakios.gt9896.c` with `veux_touch=1` (2026-12-05, read from a photo, not
+     kept). Out of the bootloader: GPIO 19/20 (I2C) inputs reading 0, reset GPIO 21 input pulled down,
+     GPIO 44 and 51 inputs reading 0; nothing answers at `0x5d`. After GPIO 51 (avdd) and 44 (dvdd)
+     driven high and reset low 10 ms then high, 150 ms: SDA/SCL read 1, and the chip answers:
+     ID at `0x4022` `39 38 39 36` (ASCII "9896"), event header at `0x4180`
+     `00 01 00 00 00 00 00 01` (sum good). GPIO 22 (interrupt) reads 0. Also on screen: `No
      _nvramController`, `initializeVariables failed, ret=0xe00002d8`; kernel buffer:
      `initialize_screen: b=85200000, w=00000438, h=00000960, r=000010E0`, `pe_arm_map_interrupt_controller:
      failed to find the interrupt-controller`, `pe_arm_init_debug: failed to find cpu-debug-interface`,
