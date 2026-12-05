@@ -108,6 +108,11 @@ Differences that need porting work:
    - Pitfall: an `INF` listed only in `APRIORI.inc` sets load order but is not put in the FV. A
      driver added there must also be listed in the FV body (`DXE.inc`). Check the built
      `FVMAIN.Fv` for the driver's GUID: it must appear twice (APRIORI list and the file itself).
+   - Loader and kernel (2026-12-05): BootShim built with `PAYLOAD_BASE=0xF0000000`; payload from
+     `xnuloader/mkpayload.py`: `loader.efi` (built from source, placeholder identity, no `logdump`
+     write), `prebuilt/hakios-kernel`, ramdisk `prebuilt/userland/hello`, command line `-v` plus the
+     `soc.args` above; `mkxnuimg.py --device veux -p`. On `boot_b`: kernel log text on the screen
+     (seen by the user; no photo or log kept yet). veux has a raw `logdump` partition (64 MiB).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
