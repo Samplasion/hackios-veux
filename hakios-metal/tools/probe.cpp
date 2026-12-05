@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <random>
 #include <vector>
@@ -85,6 +86,37 @@
 #include "../tests/fixtures/tri_tex1da_fs_air.hpp"
 #include "../tests/fixtures/tri_tex1d_fs_air.hpp"
 #include "../tests/fixtures/tri_half_fs_air.hpp"
+#include "../tests/fixtures/tri_half_fs_bc.hpp"
+#include "../tests/fixtures/tri_hc_fs_bc.hpp"
+#include "../tests/fixtures/chain_fs_bc.hpp"
+#include "../tests/fixtures/tri_base_vs_bc.hpp"
+#include "../tests/fixtures/tri_arr_vs_bc.hpp"
+#include "../tests/fixtures/tri_attr_vs_bc.hpp"
+#include "../tests/fixtures/tri_cflat_fs_bc.hpp"
+#include "../tests/fixtures/tri_dpos_vs_bc.hpp"
+#include "../tests/fixtures/tri_cuba_fs_bc.hpp"
+#include "../tests/fixtures/tri_cube_fs_bc.hpp"
+#include "../tests/fixtures/tri_hcolor_fs_bc.hpp"
+#include "../tests/fixtures/tri_fb_fs_bc.hpp"
+#include "../tests/fixtures/tri_ms_fs_bc.hpp"
+#include "../tests/fixtures/tri_fw_fs_bc.hpp"
+#include "../tests/fixtures/tri_hcolor_vs_bc.hpp"
+#include "../tests/fixtures/tri_mrt_fs_bc.hpp"
+#include "../tests/fixtures/tri_mrt1_fs_bc.hpp"
+#include "../tests/fixtures/tri_null_fs_bc.hpp"
+#include "../tests/fixtures/tri_pntc_fs_bc.hpp"
+#include "../tests/fixtures/tri_shadow_fs_bc.hpp"
+#include "../tests/fixtures/tri_pvt_fs_bc.hpp"
+#include "../tests/fixtures/tri_pt_vs_bc.hpp"
+#include "../tests/fixtures/tri_tex1d_fs_bc.hpp"
+#include "../tests/fixtures/tri_tex31_fs_bc.hpp"
+#include "../tests/fixtures/tri_tex2da_fs_bc.hpp"
+#include "../tests/fixtures/tri_tex39_fs_bc.hpp"
+#include "../tests/fixtures/tri_tex1da_fs_bc.hpp"
+#include "../tests/fixtures/tri_tex_fs_bc.hpp"
+#include "../tests/fixtures/tri_upos_vs_bc.hpp"
+#include "../tests/fixtures/tri_tex3d_fs_bc.hpp"
+#include "../tests/fixtures/tri_vtex_vs_bc.hpp"
 #include "../tests/fixtures/tri_tex39_fs_air.hpp"
 #include "../tests/fixtures/tri_fw_fs_air.hpp"
 #include "../tests/fixtures/tri_hc_fs_air.hpp"
@@ -367,6 +399,85 @@ static bool compareStage(const Stage& a, const Stage& b) {
            a.writesSmask == b.writesSmask && a.writesStencilref == b.writesStencilref && a.dualSrcBlend == b.dualSrcBlend && a.hasKill == b.hasKill &&
            a.perSamp == b.perSamp && a.readsPrimid == b.readsPrimid && a.fbRead == b.fbRead && a.needPixlod == b.needPixlod &&
            a.needFullQuad == b.needFullQuad && a.numSamplerPrefetch == b.numSamplerPrefetch;
+}
+
+// a render stage compiled on the phone for this GPU, compared with the host's fixture (built for the CHIP the host's
+// Mesa targeted) and its ir3 listing printed; null without a compiler or when it does not compile
+static std::shared_ptr<CompiledStage> phoneStage(const uint8_t* bc, size_t size, const Stage& fixture, const char* name) {
+    if (!hasCompiler()) return nullptr;
+    std::string why;
+    auto c = compileStage(bc, size, &why);
+    if (c == nullptr) {
+        report(false, std::string("compile ") + name + " on the phone: " + why);
+        return nullptr;
+    }
+    bool same = false;
+    std::string text = compareCompiled(c->stage.k, fixture.k, &same);
+    bool sameStage = compareStage(c->stage, fixture);
+    std::printf("probe: note compile %s on the phone: %s, stage fields %s (drawn with the phone's)\n", name, text.c_str(), sameStage ? "the same" : "DIFFERENT");
+    std::printf("probe: listing %s {\n%s\nprobe: } listing %s\n", name, c->listing.c_str(), name);
+    return c;
+}
+
+// every render stage the probe draws with, compiled on the phone for this GPU the first time it is drawn: the fixtures are
+// ir3's code for the chip the host's Mesa built them for (CHIP, 0x6030500 unless the host's build said otherwise), and a
+// gen4 chip's code on a gen1 A619 hangs it or reads halfs wrong. Without a compiler, or when the phone's does not take
+// it, the fixture.
+static const Stage& onPhone(const Stage& fixture) {
+    struct Entry {
+        const Stage* fixture;
+        const uint8_t* bc;
+        size_t size;
+        const char* name;
+    };
+    static const Entry table[] = {
+        {&kernels::chain_fs_air, kernels::chain_fs_bc, kernels::chain_fs_bc_size, "chain_fs.ll"},
+        {&kernels::tri_base_vs_air, kernels::tri_base_vs_bc, kernels::tri_base_vs_bc_size, "tri_base_vs.ll"},
+        {&kernels::tri_arr_vs_air, kernels::tri_arr_vs_bc, kernels::tri_arr_vs_bc_size, "tri_arr_vs.ll"},
+        {&kernels::tri_attr_vs_air, kernels::tri_attr_vs_bc, kernels::tri_attr_vs_bc_size, "tri_attr_vs.ll"},
+        {&kernels::tri_ctex_fs_air, kernels::tri_ctex_fs_bc, kernels::tri_ctex_fs_bc_size, "tri_ctex_fs.ll"},
+        {&kernels::tri_color_fs_air, kernels::tri_color_fs_bc, kernels::tri_color_fs_bc_size, "tri_color_fs.ll"},
+        {&kernels::tri_cflat_fs_air, kernels::tri_cflat_fs_bc, kernels::tri_cflat_fs_bc_size, "tri_cflat_fs.ll"},
+        {&kernels::tri_dpos_vs_air, kernels::tri_dpos_vs_bc, kernels::tri_dpos_vs_bc_size, "tri_dpos_vs.ll"},
+        {&kernels::tri_color_vs_air, kernels::tri_color_vs_bc, kernels::tri_color_vs_bc_size, "tri_color_vs.ll"},
+        {&kernels::tri_flat_vs_air, kernels::tri_flat_vs_bc, kernels::tri_flat_vs_bc_size, "tri_flat_vs.ll"},
+        {&kernels::tri_cuba_fs_air, kernels::tri_cuba_fs_bc, kernels::tri_cuba_fs_bc_size, "tri_cuba_fs.ll"},
+        {&kernels::tri_cube_fs_air, kernels::tri_cube_fs_bc, kernels::tri_cube_fs_bc_size, "tri_cube_fs.ll"},
+        {&kernels::tri_hcolor_fs_air, kernels::tri_hcolor_fs_bc, kernels::tri_hcolor_fs_bc_size, "tri_hcolor_fs.ll"},
+        {&kernels::tri_fb_fs_air, kernels::tri_fb_fs_bc, kernels::tri_fb_fs_bc_size, "tri_fb_fs.ll"},
+        {&kernels::tri_flat_fs_air, kernels::tri_flat_fs_bc, kernels::tri_flat_fs_bc_size, "tri_flat_fs.ll"},
+        {&kernels::tri_ms_fs_air, kernels::tri_ms_fs_bc, kernels::tri_ms_fs_bc_size, "tri_ms_fs.ll"},
+        {&kernels::tri_fw_fs_air, kernels::tri_fw_fs_bc, kernels::tri_fw_fs_bc_size, "tri_fw_fs.ll"},
+        {&kernels::tri_hc_fs_air, kernels::tri_hc_fs_bc, kernels::tri_hc_fs_bc_size, "tri_hc_fs.ll"},
+        {&kernels::tri_half_fs_air, kernels::tri_half_fs_bc, kernels::tri_half_fs_bc_size, "tri_half_fs.ll"},
+        {&kernels::tri_hcolor_vs_air, kernels::tri_hcolor_vs_bc, kernels::tri_hcolor_vs_bc_size, "tri_hcolor_vs.ll"},
+        {&kernels::tri_mrt_fs_air, kernels::tri_mrt_fs_bc, kernels::tri_mrt_fs_bc_size, "tri_mrt_fs.ll"},
+        {&kernels::tri_mrt1_fs_air, kernels::tri_mrt1_fs_bc, kernels::tri_mrt1_fs_bc_size, "tri_mrt1_fs.ll"},
+        {&kernels::tri_pos_vs_air, kernels::tri_pos_vs_bc, kernels::tri_pos_vs_bc_size, "tri_pos_vs.ll"},
+        {&kernels::tri_null_fs_air, kernels::tri_null_fs_bc, kernels::tri_null_fs_bc_size, "tri_null_fs.ll"},
+        {&kernels::tri_pntc_fs_air, kernels::tri_pntc_fs_bc, kernels::tri_pntc_fs_bc_size, "tri_pntc_fs.ll"},
+        {&kernels::tri_shadow_fs_air, kernels::tri_shadow_fs_bc, kernels::tri_shadow_fs_bc_size, "tri_shadow_fs.ll"},
+        {&kernels::tri_pvt_fs_air, kernels::tri_pvt_fs_bc, kernels::tri_pvt_fs_bc_size, "tri_pvt_fs.ll"},
+        {&kernels::tri_pt_vs_air, kernels::tri_pt_vs_bc, kernels::tri_pt_vs_bc_size, "tri_pt_vs.ll"},
+        {&kernels::tri_tex1d_fs_air, kernels::tri_tex1d_fs_bc, kernels::tri_tex1d_fs_bc_size, "tri_tex1d_fs.ll"},
+        {&kernels::tri_tex31_fs_air, kernels::tri_tex31_fs_bc, kernels::tri_tex31_fs_bc_size, "tri_tex31_fs.ll"},
+        {&kernels::tri_tex2da_fs_air, kernels::tri_tex2da_fs_bc, kernels::tri_tex2da_fs_bc_size, "tri_tex2da_fs.ll"},
+        {&kernels::tri_tex39_fs_air, kernels::tri_tex39_fs_bc, kernels::tri_tex39_fs_bc_size, "tri_tex39_fs.ll"},
+        {&kernels::tri_tex1da_fs_air, kernels::tri_tex1da_fs_bc, kernels::tri_tex1da_fs_bc_size, "tri_tex1da_fs.ll"},
+        {&kernels::tri_tex_fs_air, kernels::tri_tex_fs_bc, kernels::tri_tex_fs_bc_size, "tri_tex_fs.ll"},
+        {&kernels::tri_upos_vs_air, kernels::tri_upos_vs_bc, kernels::tri_upos_vs_bc_size, "tri_upos_vs.ll"},
+        {&kernels::tri_tex3d_fs_air, kernels::tri_tex3d_fs_bc, kernels::tri_tex3d_fs_bc_size, "tri_tex3d_fs.ll"},
+        {&kernels::tri_vtex_vs_air, kernels::tri_vtex_vs_bc, kernels::tri_vtex_vs_bc_size, "tri_vtex_vs.ll"},
+    };
+    static std::map<const Stage*, std::shared_ptr<CompiledStage>> compiled;
+    auto it = compiled.find(&fixture);
+    if (it == compiled.end()) {
+        std::shared_ptr<CompiledStage> c;
+        for (const Entry& e : table)
+            if (e.fixture == &fixture) c = phoneStage(e.bc, e.size, fixture, e.name);
+        it = compiled.emplace(&fixture, c).first;
+    }
+    return it->second ? it->second->stage : fixture;
 }
 
 static const char* dimName(uint8_t dim) {
@@ -1807,8 +1918,8 @@ int main(int argc, char** argv) {
         // tri_flat_fs's literal as RGBA8Unorm bytes in memory: R 0x20 at byte 0, G 0x40, B 0x80, A 0xff (the .ll says why these
         // four are exact after the hardware's round-to-nearest)
         const uint32_t flatColour = 0xff804020u;
-        const Program flat{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
-        const Program color{kernels::tri_color_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_color"};
+        const Program flat{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
+        const Program color{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_color"};
         auto makeTarget = [&](uint32_t usage, const char* label) -> std::shared_ptr<Texture> {
             TextureDesc d;
             d.format = PixelFormat::kRGBA8Unorm;
@@ -1976,7 +2087,7 @@ int main(int argc, char** argv) {
         // b/255 floats, exact in RGBA8 after round-to-nearest -- must give the two colours: one value shared by both, or the
         // literal of tri_flat_fs, would mean the range was not read from the buffer bound at the draw
         if (t) {
-            const Program cflat{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
+            const Program cflat{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cflat_fs_air), Linkage{}, "tri_cflat"};
             const uint8_t colours[2][4] = {{0x11, 0x22, 0x33, 0xff}, {0xee, 0xdd, 0xcc, 0x80}};
             uint32_t words[2];
             for (int k = 0; k < 2; k++) words[k] = uint32_t(colours[k][0]) | uint32_t(colours[k][1]) << 8 | uint32_t(colours[k][2]) << 16 | uint32_t(colours[k][3]) << 24;
@@ -2084,7 +2195,7 @@ int main(int argc, char** argv) {
         // tri_color_vs computes from vertex_id, so the expectation is 9d's exactly: positions wrong would move the
         // triangles, a wrong offset, stride or format would change the bytes
         if (t) {
-            Program attr{kernels::tri_attr_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_attr"};
+            Program attr{onPhone(kernels::tri_attr_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_attr"};
             attr.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat2, 0, 0};
             attr.vertexDescriptor.attributes[1] = VertexAttribute{VertexFormat::kUChar4Normalized, 8, 0};
             attr.vertexDescriptor.layouts[0] = VertexLayout{12, VertexStep::kPerVertex, 1};
@@ -2126,7 +2237,7 @@ int main(int argc, char** argv) {
                 {VertexFormat::kShort2Normalized, VertexFormat::kUShort4Normalized, 16, 8, "Short2Normalized at 0, UShort4Normalized at 8, stride 16"},
             };
             for (const FmtCase& c : fcases) {
-                Program fp{kernels::tri_attr_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_attr"};
+                Program fp{onPhone(kernels::tri_attr_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_attr"};
                 fp.vertexDescriptor.attributes[0] = VertexAttribute{c.pos, 0, 0};
                 fp.vertexDescriptor.attributes[1] = VertexAttribute{c.col, c.colOffset, 0};
                 fp.vertexDescriptor.layouts[0] = VertexLayout{c.stride, VertexStep::kPerVertex, 1};
@@ -2269,7 +2380,7 @@ int main(int argc, char** argv) {
         // documented); outside T1 and on its diagonal D exactly. The equation is Metal's: per channel
         // op(S * srcFactor, D * dstFactor), Min and Max ignoring the factors, the result clamped to [0, 1].
         if (t) {
-            const Program cflat0{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
+            const Program cflat0{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cflat_fs_air), Linkage{}, "tri_cflat"};
             const double S[4] = {0xcc / 255.0, 0x66 / 255.0, 0x33 / 255.0, 0x80 / 255.0};
             const double D[4] = {0x20 / 255.0, 0x40 / 255.0, 0x80 / 255.0, 1.0};
             const float K[4] = {0.5f, 0.25f, 1.0f, 0.75f};   // the blend colour, read by BlendColor / BlendAlpha
@@ -2381,7 +2492,7 @@ int main(int argc, char** argv) {
         // 1/64 of a texel edge are not judged (the interpolator's last bit decides them); every other one must be its
         // texel exactly. A coordinate taken from the wrong component, or rows flipped, moves the texels.
         if (t) {
-            const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+            const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
             TextureDesc td;
             td.format = PixelFormat::kRGBA8Unorm;
             td.width = 4;
@@ -2497,7 +2608,7 @@ int main(int argc, char** argv) {
             if (astc == nullptr || !astc->replace(0, 0, 0, 8, 8, blocks, 32, &awhy) || !makeSampler(SamplerDesc{}, &asmp, &awhy)) {
                 report(false, "astc: an 8x8 ASTC 4x4 texture of four blocks: " + awhy);
             } else {
-                const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+                const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
                 fillBo(*t, canary);
                 RenderPass rp;
                 rp.color0 = t.get();
@@ -2563,7 +2674,7 @@ int main(int argc, char** argv) {
             if (astc == nullptr || !astc->replace(0, 0, 0, 8, 8, blocks, 32, &awhy) || !makeSampler(SamplerDesc{}, &asmp, &awhy)) {
                 report(false, "astc hdr: an 8x8 ASTC 4x4 HDR texture: " + awhy);
             } else {
-                const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+                const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
                 fillBo(*t, canary);
                 RenderPass rp;
                 rp.color0 = t.get();
@@ -2609,7 +2720,7 @@ int main(int argc, char** argv) {
             if (vol == nullptr || !vol->replaceSlices(0, 0, 0, 0, 4, 4, 4, voxels, 16, 64, &vwhy) || !makeSampler(SamplerDesc{}, &vsmp, &vwhy)) {
                 report(false, "3d: a 4x4x4 RGBA8 texture: " + vwhy);
             } else {
-                const Program volProg{kernels::tri_color_vs_air, kernels::tri_tex3d_fs_air, Linkage{}, "tri_tex3d"};
+                const Program volProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex3d_fs_air), Linkage{}, "tri_tex3d"};
                 fillBo(*t, canary);
                 RenderPass rp;
                 rp.color0 = t.get();
@@ -2667,7 +2778,7 @@ int main(int argc, char** argv) {
             if (arr == nullptr || !arr->replaceSlices(0, 0, 0, 0, 4, 4, 2, texels, 16, 64, &awhy) || !makeSampler(SamplerDesc{}, &asmp, &awhy)) {
                 report(false, "2d array: a 4x4x2 RGBA8 array: " + awhy);
             } else {
-                const Program arrProg{kernels::tri_color_vs_air, kernels::tri_tex2da_fs_air, Linkage{}, "tri_tex2da"};
+                const Program arrProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex2da_fs_air), Linkage{}, "tri_tex2da"};
                 fillBo(*t, canary);
                 RenderPass rp;
                 rp.color0 = t.get();
@@ -2724,7 +2835,7 @@ int main(int argc, char** argv) {
             if (cube == nullptr || dir == nullptr || !cube->replaceSlices(0, 0, 0, 0, 4, 4, 6, faces, 16, 64, &cwhy) || !makeSampler(SamplerDesc{}, &csmp, &cwhy)) {
                 report(false, "cube: a 4x4 cube: " + cwhy);
             } else {
-                const Program cubeProg{kernels::tri_flat_vs_air, kernels::tri_cube_fs_air, Linkage{}, "tri_cube"};
+                const Program cubeProg{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cube_fs_air), Linkage{}, "tri_cube"};
                 const float axes[6][4] = {{1, 0, 0, 0}, {-1, 0, 0, 0}, {0, 1, 0, 0}, {0, -1, 0, 0}, {0, 0, 1, 0}, {0, 0, -1, 0}};
                 uint32_t rightFaces = 0;
                 std::string detail;
@@ -2819,8 +2930,8 @@ int main(int argc, char** argv) {
                     if (right != W * H && detail->empty()) *detail = "; pixel (0, 0) " + hex8(px0) + " for " + hex8(want);
                     return right == W * H && completed(*cb);
                 };
-                const Program cubaProg{kernels::tri_flat_vs_air, kernels::tri_cuba_fs_air, Linkage{}, "tri_cuba"};
-                const Program arr1Prog{kernels::tri_flat_vs_air, kernels::tri_tex1da_fs_air, Linkage{}, "tri_tex1da"};
+                const Program cubaProg{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cuba_fs_air), Linkage{}, "tri_cuba"};
+                const Program arr1Prog{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_tex1da_fs_air), Linkage{}, "tri_tex1da"};
                 const float axes[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
                 uint32_t rightCube = 0, right1d = 0;
                 std::string d1, d2;
@@ -2860,7 +2971,7 @@ int main(int argc, char** argv) {
                 !makeSampler(cubicDesc, &cubic, &bwhy) || !makeSampler(linearDesc, &linear, &bwhy)) {
                 report(false, "bicubic: textures and samplers: " + bwhy);
             } else {
-                const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+                const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
                 auto drawWith = [&](const Texture& tex, const Sampler& smp, bool* ok) {
                     fillBo(*t, canary);
                     RenderPass rp;
@@ -2906,7 +3017,7 @@ int main(int argc, char** argv) {
         // What this does not decide: the descriptor's TYPE. With the 2D type over the same one row it read the same
         // texels (run as a mutant), so the 1D type is fdl6_view_init's choice, kept for that reason alone.
         if (t) {
-            const Program tex1d{kernels::tri_color_vs_air, kernels::tri_tex1d_fs_air, Linkage{}, "tri_tex1d"};
+            const Program tex1d{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex1d_fs_air), Linkage{}, "tri_tex1d"};
             TextureDesc td;
             td.type = TextureType::k1D;
             td.format = PixelFormat::kRGBA8Unorm;
@@ -2967,7 +3078,7 @@ int main(int argc, char** argv) {
         //   Always without write (Metal's default state), NEAR then FAR: green everywhere; FAR then NEAR: j > i red
         if (t) {
             const Program depthProg = [] {
-                Program p{kernels::tri_pos_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_pos"};
+                Program p{onPhone(kernels::tri_pos_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_pos"};
                 p.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat4, 0, 0};
                 p.vertexDescriptor.attributes[1] = VertexAttribute{VertexFormat::kFloat4, 16, 0};
                 p.vertexDescriptor.layouts[0] = VertexLayout{32, VertexStep::kPerVertex, 1};
@@ -3173,7 +3284,7 @@ int main(int argc, char** argv) {
                         report(false, "shadow map: a sampled Depth32Float texture and a buffer: " + why);
                     } else {
                         *static_cast<float*>(refBuf->contents()) = 0.5f;
-                        const Program shadowProg{kernels::tri_flat_vs_air, kernels::tri_shadow_fs_air, Linkage{}, "tri_shadow"};
+                        const Program shadowProg{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_shadow_fs_air), Linkage{}, "tri_shadow"};
                         for (const auto& [func, label, lowerLeftPasses] : {std::tuple<uint32_t, const char*, bool>{1, "Less", false}, {6, "GreaterEqual", true}}) {
                             SamplerDesc cmp;
                             cmp.compareFunction = func;
@@ -3402,7 +3513,7 @@ int main(int argc, char** argv) {
         // clear to 0: every pixel 2 * C0 + C1 exactly, which no single instance, and no other step, adds up to.
         if (t) {
             const Program quadProg = [] {
-                Program p{kernels::tri_attr_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_attr"};
+                Program p{onPhone(kernels::tri_attr_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_attr"};
                 p.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat2, 0, 0};
                 p.vertexDescriptor.attributes[1] = VertexAttribute{VertexFormat::kUChar4Normalized, 8, 0};
                 p.vertexDescriptor.layouts[0] = VertexLayout{12, VertexStep::kPerVertex, 1};
@@ -3463,7 +3574,7 @@ int main(int argc, char** argv) {
                 // line of high levels there). Counted apart: the pixels on the diagonal and the rest.
                 {
                     const Program lodProg = [] {
-                        Program p{kernels::tri_attr_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_attr_tex"};
+                        Program p{onPhone(kernels::tri_attr_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_attr_tex"};
                         p.vertexDescriptor.attributes[0] = VertexAttribute{VertexFormat::kFloat2, 0, 0};
                         p.vertexDescriptor.attributes[1] = VertexAttribute{VertexFormat::kUChar4Normalized, 8, 0};
                         p.vertexDescriptor.layouts[0] = VertexLayout{12, VertexStep::kPerVertex, 1};
@@ -3599,8 +3710,8 @@ int main(int argc, char** argv) {
         // 9p is the same with tri_dpos_vs, whose buffer is `device const float2*`: an ldib through IBO 0 of the 3D
         // pipeline's IBO table (SB6_IBO, SP_IBO), the one table every graphics stage reads
         for (int which = 0; t && which < 2; which++) {
-            const Program upos = which == 0 ? Program{kernels::tri_upos_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_upos"}
-                                            : Program{kernels::tri_dpos_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_dpos"};
+            const Program upos = which == 0 ? Program{onPhone(kernels::tri_upos_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_upos"}
+                                            : Program{onPhone(kernels::tri_dpos_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_dpos"};
             const std::string label = which == 0 ? "upos" : "dpos";
             const std::string road = which == 0 ? "a constant buffer at offset 32 through UBO descriptor 0" : "a device buffer at offset 32 through 3D IBO 0";
             auto pb = newBuffer(gpu, 32 + 6 * 8, &why);
@@ -3637,7 +3748,7 @@ int main(int argc, char** argv) {
         // hardware rounded down to 16 or 64 would read 9.0 at 4 and 8 and draw no pixel; every pixel tri_flat's colour is
         // the descriptor taking the address as given.
         for (uint32_t off : {4u, 8u, 16u, 64u, 120u}) {
-            const Program upos{kernels::tri_upos_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_upos"};
+            const Program upos{onPhone(kernels::tri_upos_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_upos"};
             auto pb = newBuffer(gpu, 256, &why);
             const float xy[6][2] = {{-1, -1}, {1, -1}, {-1, 1}, {1, -1}, {1, 1}, {-1, 1}};
             std::vector<float> junk(64, 9.0f);
@@ -3661,7 +3772,7 @@ int main(int argc, char** argv) {
         // colour (0.25, 0.5, 0.75, 1) there, 9.0 before it) every pixel must be 40 80 bf ff; a source the CP rounded down
         // to 16 reads 9.0 in some channels at 4 and 8, which saturates to ff.
         if (t) {
-            const Program cflatP{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
+            const Program cflatP{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cflat_fs_air), Linkage{}, "tri_cflat"};
             for (uint32_t off : {4u, 8u, 16u, 120u}) {
                 auto pb = newBuffer(gpu, 256, &why);
                 float* fv = static_cast<float*>(pb->contents());
@@ -3693,7 +3804,7 @@ int main(int argc, char** argv) {
         // the first and green of the second: every pixel ff 80 00 ff. The two the other way round read 00 00 00 ff; one
         // of them twice, ff 00 00 ff or 00 80 00 ff.
         if (t) {
-            const Program p39{kernels::tri_flat_vs_air, kernels::tri_tex39_fs_air, Linkage{}, "tri_tex39"};
+            const Program p39{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_tex39_fs_air), Linkage{}, "tri_tex39"};
             TextureDesc td;
             td.format = PixelFormat::kRGBA8Unorm;
             td.width = td.height = 1;
@@ -3733,7 +3844,7 @@ int main(int argc, char** argv) {
         // T1 ff ff 00 ff and T2 80 80 00 ff wherever the 2x2 quad lies inside one triangle. Quads the diagonal crosses
         // are not judged.
         if (t) {
-            const Program fwP{kernels::tri_color_vs_air, kernels::tri_fw_fs_air, Linkage{}, "tri_fw"};
+            const Program fwP{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_fw_fs_air), Linkage{}, "tri_fw"};
             fillBo(*t, canary);
             RenderPass rp;
             rp.color0 = t.get();
@@ -3763,7 +3874,9 @@ int main(int argc, char** argv) {
         // half's precision -- where both triangles' pixels lie. A const read at half precision without demotion takes the
         // low half of the f32 the preamble stored, 0 for 0.25, and the red is 0.
         if (t) {
-            const Program hcP{kernels::tri_color_vs_air, kernels::tri_hc_fs_air, Linkage{}, "tri_hc"};
+            // with a compiler, the FS compiled here for this GPU (the fixture is ir3's code for the chip the host built
+            // it for, which need not be this one): compared with the fixture and its listing printed
+            const Program hcP{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_hc_fs_air), Linkage{}, "tri_hc"};
             auto hb = newBuffer(gpu, 64, &why);
             const uint16_t quarter = 0x3400;
             memcpy(hb->contents(), &quarter, 2);
@@ -3795,7 +3908,7 @@ int main(int argc, char** argv) {
         // tri_color's colours as a half4, tri_hcolor_fs returns the half4 it is given -- tri_color's picture, every
         // off-diagonal pixel within 2 units of the interpolated colour of 9d's rule.
         if (t) {
-            const Program hP{kernels::tri_hcolor_vs_air, kernels::tri_hcolor_fs_air, Linkage{}, "tri_hcolor"};
+            const Program hP{onPhone(kernels::tri_hcolor_vs_air), onPhone(kernels::tri_hcolor_fs_air), Linkage{}, "tri_hcolor"};
             fillBo(*t, canary);
             RenderPass rp;
             rp.color0 = t.get();
@@ -3831,7 +3944,7 @@ int main(int argc, char** argv) {
         // where that lies between 40 and 215 out of 255 the red must be within 3 of it -- the nearest sampler would give
         // 0 or 255 there.
         if (t) {
-            const Program p31{kernels::tri_color_vs_air, kernels::tri_tex31_fs_air, Linkage{}, "tri_tex31"};
+            const Program p31{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex31_fs_air), Linkage{}, "tri_tex31"};
             TextureDesc td;
             td.format = PixelFormat::kRGBA8Unorm;
             td.width = 2;
@@ -3876,7 +3989,7 @@ int main(int argc, char** argv) {
         // tri_half_fs returns (h64, h66, h70, h68) = (0.25, 0.5, 0.75, 1), 40 80 bf ff in every pixel; the other halfs
         // of the buffer are 0.125, 20 in a channel, so a load of the wrong half names itself.
         if (t) {
-            const Program halfP{kernels::tri_flat_vs_air, kernels::tri_half_fs_air, Linkage{}, "tri_half"};
+            const Program halfP{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_half_fs_air), Linkage{}, "tri_half"};
             auto hb = newBuffer(gpu, 128, &why);
             uint16_t* h = static_cast<uint16_t*>(hb->contents());
             for (int i = 0; i < 64; i++) h[i] = 0x3000;
@@ -3905,7 +4018,7 @@ int main(int argc, char** argv) {
         // a computed coordinate, so an ordinary sam. Repeat reads texel floor(16 u) mod 4 where clamp to edge would read 3
         // past u = 0.25: every judged pixel must be the repeat's texel, and the draw binds no sampler of its own.
         if (t) {
-            const Program ctex{kernels::tri_color_vs_air, kernels::tri_ctex_fs_air, Linkage{}, "tri_ctex"};
+            const Program ctex{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_ctex_fs_air), Linkage{}, "tri_ctex"};
             std::string cwhy;
             auto compiled = compileStage(kernels::tri_ctex_fs_bc, sizeof kernels::tri_ctex_fs_bc, &cwhy);
             TextureDesc td;
@@ -3969,7 +4082,7 @@ int main(int argc, char** argv) {
         // start, one tail), and every pixel must be exactly 200 in each channel -- a draw lost, or done twice, is off by
         // one. The same 200 draws as 200 command buffers is the comparison the time is for.
         if (t) {
-            Program add{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat_add"};
+            Program add{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cflat_fs_air), Linkage{}, "tri_cflat_add"};
             add.blend = ColorBlend{true, 0, 0, 1, 1, 1, 1, 0xf};
             auto cbuf = newBuffer(gpu, 16, &why);
             if (cbuf != nullptr) {
@@ -4016,7 +4129,7 @@ int main(int argc, char** argv) {
         // index, which the queue's must replace: the pixels are 0 again, not that texture's. (Both triangles of
         // tri_color_vs: the diagonal is not judged, the top-left rule gives it to neither.)
         if (t) {
-            const Program nullProg{kernels::tri_color_vs_air, kernels::tri_null_fs_air, Linkage{}, "tri_null"};
+            const Program nullProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_null_fs_air), Linkage{}, "tri_null"};
             auto null = queue->nullTexture(&why);
             Sampler smp;
             std::string swhy;
@@ -4068,7 +4181,7 @@ int main(int argc, char** argv) {
         // the second T1's interior its colour and the rest the clear colour (the fill and the draw in one pass, the
         // fill waited for on a word of its own), the first T1 the flat colour and the rest still canary.
         if (t) {
-            const Program mrtProg{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+            const Program mrtProg{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_mrt_fs_air), Linkage{}, "tri_mrt"};
             TextureDesc sd;
             sd.format = PixelFormat::kRGBA8Unorm;
             sd.width = W;
@@ -4134,7 +4247,7 @@ int main(int argc, char** argv) {
                 // [[color(1)]] alone (tri_mrt1_fs: CoreAnimation's fc_dest_index 1): slot 0 writes nothing, so target 0 keeps
                 // every canary while target 1 gets the colour everywhere
                 {
-                    const Program one{kernels::tri_flat_vs_air, kernels::tri_mrt1_fs_air, Linkage{}, "tri_mrt1"};
+                    const Program one{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_mrt1_fs_air), Linkage{}, "tri_mrt1"};
                     fillBo(*t, canary);
                     fillBo(*second, canary);
                     RenderPass rp;
@@ -4161,7 +4274,7 @@ int main(int argc, char** argv) {
         // draws without the barrier (Options::fbReadBarrier off): reported, not judged -- whatever it gives says what the
         // barrier is for on this GPU, a measurement either way.
         if (t) {
-            const Program fbProg{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
+            const Program fbProg{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_fb_fs_air), Linkage{}, "tri_fb"};
             const uint32_t once = 0xff40bf80u, twice = 0xff8040bfu;
             // Each kind: GMEM or sysmem; one draw or two; ordered by the rasterizer (fbReadOrdered, the default), by the
             // barrier, or by neither (a measurement, not judged: what the ordering is for on this GPU)
@@ -4253,8 +4366,8 @@ int main(int argc, char** argv) {
                 // R16Unorm: 0x4000 samples as 0.25, red 0x40; tri_flat's 0x20 / 255 is kept as 32 * 257 = 0x2020 exactly
                 {PixelFormat::kR16Unorm, 2, {}, {0x00, 0x40}, 0xff000040u, "R16Unorm", false},
             };
-            const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
-            const Program flatProg{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
+            const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
+            const Program flatProg{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
             Sampler smp;
             std::string swhy;
             makeSampler(SamplerDesc{}, &smp, &swhy);
@@ -4393,7 +4506,7 @@ int main(int argc, char** argv) {
                     }
                 };
                 fillLevels();
-                const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+                const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
                 uint32_t levelsRight = 0;
                 std::string firstOff;
                 for (uint32_t l = 0; l < 7; l++) {
@@ -4433,7 +4546,7 @@ int main(int argc, char** argv) {
                 lp.color0 = mt.get();
                 lp.level = 2;
                 auto cb2 = queue->commandBuffer();
-                const Program flatMip{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
+                const Program flatMip{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
                 if (cb2->draw(flatMip, lp, drawOf(0, 6, Viewport{0, 0, 16, 16, 0, 1}), Bindings{}, Bindings{})) {
                     cb2->commit();
                     cb2->waitUntilCompleted();
@@ -4580,7 +4693,7 @@ int main(int argc, char** argv) {
                     pd.usage = kTextureUsageRead | kTextureUsageRenderTarget;
                     std::string pwhy;
                     auto pa = Texture::make(gpu, pd, &pwhy), pb = Texture::make(gpu, pd, &pwhy);
-                    const Program flat{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
+                    const Program flat{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
                     auto timeOf = [&](int draws, bool alternate, const render::Options& po = render::Options{}) -> double {
                         double best = 1e30;
                         for (int rep = 0; rep < 5; rep++) {
@@ -4611,7 +4724,7 @@ int main(int argc, char** argv) {
                         // 20 framebuffer-fetch draws in one pass by mode and ordering: what a fetch costs CoreAnimation, whose
                         // heavy frames are full of them
                         {
-                            const Program fbt{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
+                            const Program fbt{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_fb_fs_air), Linkage{}, "tri_fb"};
                             std::string line = "fetch cost, 20 draws (us):";
                             bool all = true;
                             for (int m = 0; m < 4; m++) {
@@ -4694,7 +4807,7 @@ int main(int argc, char** argv) {
                         f[0] = 0xcc / 255.0f, f[1] = 0x66 / 255.0f, f[2] = 0x33 / 255.0f, f[3] = 0x80 / 255.0f;
                         Bindings gfsb;
                         gfsb.buffers = {Binding{gbuf.get(), 0}};
-                        Program over{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
+                        Program over{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cflat_fs_air), Linkage{}, "tri_cflat"};
                         over.blend = ColorBlend{true, 0, 0, 4, 5, 1, 5, 0xf};
                         const uint64_t pitch = gt->bytesPerRow();
                         auto pattern = [&]() {
@@ -4815,7 +4928,7 @@ int main(int argc, char** argv) {
                         // over the whole screen and once at a viewport that crosses tiles; each fetch must read its own
                         // pixel of its own tile (the window offset taken off), so GMEM must agree with sysmem exactly
                         {
-                            const Program fbp{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
+                            const Program fbp{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_fb_fs_air), Linkage{}, "tri_fb"};
                             auto runFb = [&](bool gm, unsigned* tiles, std::initializer_list<Viewport> at = {}) -> std::vector<uint8_t> {
                                 pattern();
                                 auto c = queue->commandBuffer();
@@ -4860,8 +4973,8 @@ int main(int argc, char** argv) {
                         // what a full-screen fetch costs, against a full-screen draw that reads nothing: four quads each,
                         // by mode (sysmem, GMEM) and ordering (barrier, raster order)
                         {
-                            const Program fbq{kernels::tri_flat_vs_air, kernels::tri_fb_fs_air, Linkage{}, "tri_fb"};
-                            const Program flq{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
+                            const Program fbq{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_fb_fs_air), Linkage{}, "tri_fb"};
+                            const Program flq{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
                             std::string line = "full-screen cost, 4 draws (us):";
                             bool all = true;
                             for (int m = 0; m < 6; m++) {
@@ -4892,7 +5005,7 @@ int main(int argc, char** argv) {
                         // what sampling costs a full-screen draw: tri_tex blended over the screen 4 times, sampling a texture
                         // of 4x4, 194x237 (CoreAnimation's blurred backdrop, stretched) and 1125x2436, nearest, in sysmem
                         {
-                            const Program tq{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+                            const Program tq{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
                             Program tqb = tq;
                             tqb.blend = ColorBlend{true, 0, 0, 4, 5, 1, 5, 0xf};
                             Sampler smp;
@@ -4939,8 +5052,8 @@ int main(int argc, char** argv) {
                         // The two results must agree byte for byte -- the compressed one read back as what was drawn -- and the
                         // times say what compression gives the texture unit on this GPU
                         {
-                            const Program draw1{kernels::tri_color_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_color"};
-                            const Program tq{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+                            const Program draw1{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_color"};
+                            const Program tq{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
                             Program tqb = tq;
                             tqb.blend = ColorBlend{true, 0, 0, 4, 5, 1, 5, 0xf};
                             Sampler smp;
@@ -5070,7 +5183,7 @@ int main(int argc, char** argv) {
                                 report(false, "GMEM clear: the target: " + cwhy);
                                 continue;
                             }
-                            const Program flatc{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
+                            const Program flatc{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
                             std::vector<uint8_t> got[2];
                             uint32_t gmemPasses = 0;
                             for (int gm = 0; gm < 2; gm++) {
@@ -5109,7 +5222,7 @@ int main(int argc, char** argv) {
                             sd.usage = kTextureUsageRead | kTextureUsageRenderTarget;
                             std::string swhy;
                             auto s0 = Texture::make(gpu, sd, &swhy), s1 = Texture::make(gpu, sd, &swhy);
-                            const Program mrtp{kernels::tri_flat_vs_air, kernels::tri_mrt_fs_air, Linkage{}, "tri_mrt"};
+                            const Program mrtp{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_mrt_fs_air), Linkage{}, "tri_mrt"};
                             bool tileWfi = true;
                             auto costOf = [&](int draws, bool gm, bool binned = false) {
                                 double best = 1e30;
@@ -5275,8 +5388,8 @@ int main(int argc, char** argv) {
             } else {
                 float* f = static_cast<float*>(cbuf->contents());
                 f[0] = 0, f[1] = 1, f[2] = 0, f[3] = 1;
-                const Program flatS{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
-                const Program cflatS{kernels::tri_flat_vs_air, kernels::tri_cflat_fs_air, Linkage{}, "tri_cflat"};
+                const Program flatS{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
+                const Program cflatS{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_cflat_fs_air), Linkage{}, "tri_cflat"};
                 Bindings fsb;
                 fsb.buffers = {Binding{cbuf.get(), 0}};
                 const uint32_t green = 0xff00ff00u, clearWord = 0xffbf8040u;
@@ -5340,7 +5453,7 @@ int main(int argc, char** argv) {
         // vertex 5, every pixel 05 08 00 ff. Params never uploaded read 0 (the pair misplaced, 00 01 00 ff where drawn);
         // the hardware's id not added gives 07 in green; the vertex offset from the wrong kind of draw, 03 in (b).
         {
-            const Program baseP{kernels::tri_base_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_base"};
+            const Program baseP{onPhone(kernels::tri_base_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_base"};
             auto ib = newBuffer(gpu, 6 * 4, &why);
             if (ib == nullptr) {
                 report(false, "driver params: an index buffer: " + why);
@@ -5390,7 +5503,7 @@ int main(int argc, char** argv) {
         // pixels with i = j and no other.
         // As a line list (Metal's Line) and as a strip of the same two vertices (LineStrip).
         {
-            const Program flatL{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
+            const Program flatL{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
             for (int strip = 0; strip < 2; strip++) {
                 fillBo(*t, canary);
                 RenderPass rp;
@@ -5422,7 +5535,7 @@ int main(int argc, char** argv) {
         // 3i + y + 1 and reads a[x]: pixel (i, j) must be red 3i + j + 1, 00 00 ff. Every pixel a value of its own, which
         // a read of zeros, of another fiber's array or of unmapped memory does not give.
         {
-            const Program pvtP{kernels::tri_flat_vs_air, kernels::tri_pvt_fs_air, Linkage{}, "tri_pvt"};
+            const Program pvtP{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_pvt_fs_air), Linkage{}, "tri_pvt"};
             fillBo(*t, canary);
             RenderPass rp;
             rp.color0 = t.get();
@@ -5454,7 +5567,7 @@ int main(int argc, char** argv) {
         // it). Pixel (i, j) must be the 700-step chain of j * 64 + i from 0x1234, its low three bytes as R G B; the twin,
         // the chain a step short, must match almost nowhere.
         {
-            const Program chainP{kernels::tri_flat_vs_air, kernels::chain_fs_air, Linkage{}, "chain_fs"};
+            const Program chainP{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::chain_fs_air), Linkage{}, "chain_fs"};
             fillBo(*t, canary);
             RenderPass rp;
             rp.color0 = t.get();
@@ -5488,7 +5601,7 @@ int main(int argc, char** argv) {
         // must be 00 00 00 00 over a canary that is not; the textured draws above are the control that the same
         // program reads a texture that IS bound.
         {
-            const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+            const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
             fillBo(*t, canary);
             RenderPass rp;
             rp.color0 = t.get();
@@ -5520,7 +5633,7 @@ int main(int argc, char** argv) {
             if (vis == nullptr) {
                 report(false, "occlusion: a 64-byte result buffer: " + qwhy);
             } else {
-                const Program flatP{kernels::tri_flat_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_flat"};
+                const Program flatP{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_flat"};
                 auto* word = static_cast<uint64_t*>(vis->contents()) + 1;
                 auto query = [&](uint32_t first, uint32_t count, bool reset) {
                     RenderPass rp;
@@ -5567,7 +5680,7 @@ int main(int argc, char** argv) {
                 return false;
             };
             for (int which = 0; which < 2; which++) {
-                const Program pts{kernels::tri_pt_vs_air, which == 0 ? kernels::tri_flat_fs_air : kernels::tri_pntc_fs_air, Linkage{}, which == 0 ? "tri_pt" : "tri_pt_pntc"};
+                const Program pts{onPhone(kernels::tri_pt_vs_air), which == 0 ? onPhone(kernels::tri_flat_fs_air) : onPhone(kernels::tri_pntc_fs_air), Linkage{}, which == 0 ? "tri_pt" : "tri_pt_pntc"};
                 fillBo(*t, canary);
                 RenderPass rp;
                 rp.color0 = t.get();
@@ -5643,7 +5756,7 @@ int main(int argc, char** argv) {
                 vsb.textures = {tex.get()};
                 vsb.samplers = {&nearest};
                 auto cb = queue->commandBuffer();
-                const Program pts{kernels::tri_vtex_vs_air, kernels::tri_color_fs_air, Linkage{}, "tri_vtex"};
+                const Program pts{onPhone(kernels::tri_vtex_vs_air), onPhone(kernels::tri_color_fs_air), Linkage{}, "tri_vtex"};
                 const bool drew = haveSampler && filled && cb->draw(pts, rp, d, vsb, Bindings{});
                 if (drew) {
                     cb->commit();
@@ -5796,7 +5909,7 @@ int main(int argc, char** argv) {
                 }
                 ok = ok && completed(*cb);
                 std::vector<std::vector<uint8_t>> per(4);
-                const Program reader{kernels::tri_flat_vs_air, kernels::tri_ms_fs_air, Linkage{}, "tri_ms"};
+                const Program reader{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_ms_fs_air), Linkage{}, "tri_ms"};
                 std::string err;
                 for (uint32_t k = 0; k < 4 && ok; k++) {
                     *static_cast<uint32_t*>(which->contents()) = k;
@@ -5883,7 +5996,7 @@ int main(int argc, char** argv) {
         // a table read as zeros (what an unwritten scratch copy gave) draws nothing at all.
         {
             fillBo(*t, canary);
-            const Program arr{kernels::tri_arr_vs_air, kernels::tri_flat_fs_air, Linkage{}, "tri_arr"};
+            const Program arr{onPhone(kernels::tri_arr_vs_air), onPhone(kernels::tri_flat_fs_air), Linkage{}, "tri_arr"};
             auto cb = drawInto(*t, arr, drawOf(0, 6));
             std::vector<uint8_t> bo = textureBo(*t);
             uint32_t flatPx = 0;
@@ -6073,7 +6186,7 @@ int main(int argc, char** argv) {
                     if (yt == nullptr) {
                         report(false, "ycbcr: a YCbCr8_420_2P texture over the surface (chroma at " + std::to_string(chromaAt) + "): " + why);
                     } else {
-                        const Program texProg{kernels::tri_color_vs_air, kernels::tri_tex_fs_air, Linkage{}, "tri_tex"};
+                        const Program texProg{onPhone(kernels::tri_color_vs_air), onPhone(kernels::tri_tex_fs_air), Linkage{}, "tri_tex"};
                         fillBo(*t, canary);
                         RenderPass rp;
                         rp.color0 = t.get();

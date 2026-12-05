@@ -320,6 +320,15 @@ Differences that need porting work:
        constant buffers); wrong: cube arrays, 1D arrays, bicubic over a step, and `a half constant in half arithmetic`
        (63 of 4032 pixels right); then `halfs from a constant buffer` hung the GPU and the rest failed with it, the
        framebuffer fetch checks (9u) among them. CoreAnimation's uber shaders are the half-precision (`lph`) ones.
+     - Those half-precision failures were the probe's, not the driver's: its `*_air` fixtures are ir3's code for chip
+       0x6030500 (a gen4 a6xx, the host Mesa's default `CHIP`), and the A619 is gen1. The probe now compiles every render
+       stage it draws with on the phone (`onPhone()`, bitcode headers `tests/fixtures/*_bc.hpp`); Homebrew's LLVM 23
+       `llvm-as` writes `MODULE_CODE_GUIDLIST` (20), which the AIR reader now skips. Both half checks then pass
+       (4032 of 4032, 4096 of 4096; `logs/221959-run.log`), and with every stage phone-compiled 189 checks pass and
+       8 fail, no GPU hang (`logs/222904-run.log`): framebuffer fetch in GMEM reads `0xff000000` (in sysmem it is
+       right, 4096 of 4096) and the three GMEM checks built on it; bicubic over a step; `tri_tex39_fs` refused by the
+       reader (`FLOAT constant of a non-float type`). The driver itself carries no prebuilt shader (only `null_fs`,
+       compiled on the phone), so CoreAnimation never ran gen4 code: the label boxes and corners are not this.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
