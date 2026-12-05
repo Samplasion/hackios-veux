@@ -3363,6 +3363,185 @@ hakios_gpu_report(const char *why)
 	}
 }
 
+/* ---- the GPU's supply rail, voted through RPM (blair) ----------------------------------------------- */
+
+/*
+ * Blair has no RPMh: its supplies are voted through the RPM processor, over glink in rpm_msg_ram, on
+ * the channel "rpm_requests" (RPM-SMD). The GPU's rail is pm6125_s8_level, RPM resource "rwgx" id 0
+ * (veux's device tree: vdd_gx-supply of qcom,kgsl-3d0), voted by level: 0x40 to 0x1a0 for 266 to 900
+ * MHz (qcom,gpu-pwrlevels). Boot-arg gpu_rail=LEVEL sends that vote (active set) before anything else
+ * of the GPU's is done, and prints what RPM answers. A higher level only raises the voltage: safe at
+ * any clock the core already runs at. The key "vlvl" (a voltage level) is the downstream
+ * rpm-regulator-smd driver's, not yet confirmed here; RPM's answer says whether it takes it.
+ * The glink pipe code is drivers/modem/hakios.mpss.c's (blair_rpm_enable_ipa_clk), the same project's.
+ */
+#define RPM_MSG_RAM_PHYS        0x045f0000u
+#define RPM_MSG_RAM_SIZE        0x00007000u
+#define RPM_TOC_SIZE            256u
+#define RPM_TOC_MAGIC           0x67727430u     /* "grt0" */
+#define RPM_TX_FIFO_ID          0x61703272u     /* "ap2r" */
+#define RPM_RX_FIFO_ID          0x72326170u     /* "r2ap" */
+#define RPM_IPCC_SEND           0x0c
+#define RPM_IPCC_AOP            0u
+
+static struct block rpm_ram = { "rpm_msg_ram", RPM_MSG_RAM_PHYS, RPM_MSG_RAM_SIZE };
+static struct block rpm_ipcc = { "ipcc", 0x00408000, 0x1000 };
+
+struct rpm_pipe {
+	uintptr_t tail, head, fifo;
+	uint32_t size;
+};
+
+static uint32_t
+rpm_avail(const struct rpm_pipe *p)
+{
+	uint32_t h = rd(p->head), t = rd(p->tail);
+
+	return h >= t ? h - t : p->size - t + h;
+}
+
+static void
+rpm_read(const struct rpm_pipe *p, void *dst, uint32_t bytes, bool advance)
+{
+	uint32_t t = rd(p->tail);
+
+	for (uint32_t i = 0; i < (bytes + 3) / 4; i++) {
+		uint32_t w = rd(p->fifo + ((t + i * 4) % p->size));
+
+		memcpy((uint8_t *)dst + i * 4, &w, bytes - i * 4 < 4 ? bytes - i * 4 : 4);
+	}
+	if (advance) {
+		settle();
+		wr(p->tail, (t + ((bytes + 7) & ~7u)) % p->size);
+		settle();
+	}
+}
+
+static bool
+rpm_write(const struct rpm_pipe *p, const void *data, uint32_t bytes)
+{
+	uint32_t padded = (bytes + 7) & ~7u, head = rd(p->head);
+	uint8_t buf[128];
+
+	if (padded > sizeof(buf) || p->size - rpm_avail(p) - 4 < padded) {
+		return false;
+	}
+	bzero(buf, padded);
+	memcpy(buf, data, bytes);
+	for (uint32_t i = 0; i < padded / 4; i++) {
+		uint32_t w;
+
+		memcpy(&w, buf + i * 4, 4);
+		wr(p->fifo + ((head + i * 4) % p->size), w);
+	}
+	settle();
+	wr(p->head, (head + padded) % p->size);
+	settle();
+	wr(rpm_ipcc.base + RPM_IPCC_SEND, RPM_IPCC_AOP << 16 | 0);
+	return true;
+}
+
+static void
+gpu_rail_vote(uint32_t level)
+{
+	struct rpm_pipe tx = { 0 }, rx = { 0 };
+	uintptr_t toc;
+	uint32_t count;
+	unsigned replies = 0;
+
+	need(&rpm_ram);
+	need(&rpm_ipcc);
+	toc = rpm_ram.base + RPM_MSG_RAM_SIZE - RPM_TOC_SIZE;
+	count = rd(toc + 4);
+	if (rd(toc) != RPM_TOC_MAGIC || count > 16) {
+		printf("adreno: rail: no glink table in rpm_msg_ram (magic %#x, %u entries): no vote\n", rd(toc), count);
+		return;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t id = rd(toc + 8 + i * 12), off = rd(toc + 12 + i * 12), size = rd(toc + 16 + i * 12);
+		struct rpm_pipe *p = id == RPM_TX_FIFO_ID ? &tx : id == RPM_RX_FIFO_ID ? &rx : NULL;
+
+		if (p != NULL && off + size <= RPM_MSG_RAM_SIZE && size > 8) {
+			p->tail = rpm_ram.base + off;
+			p->head = rpm_ram.base + off + 4;
+			p->fifo = rpm_ram.base + off + 8;
+			p->size = size - 8;
+		}
+	}
+	if (tx.fifo == 0 || rx.fifo == 0) {
+		printf("adreno: rail: no ap2r/r2ap pipes: no vote\n");
+		return;
+	}
+	printf("adreno: rail: pipes: to RPM %u bytes (head %u, tail %u), from RPM %u (head %u, tail %u)\n", tx.size,
+	    rd(tx.head), rd(tx.tail), rx.size, rd(rx.head), rd(rx.tail));
+	if (!(rd(tx.head) >= 56 && rd(rx.head) >= 72)) {
+		/* (mpss.c does the whole handshake in that case; not here, not yet) */
+		printf("adreno: rail: the boot loader has not opened \"rpm_requests\": no vote\n");
+		return;
+	}
+	{
+		/* glink DATA (8 + 8 bytes), RPM request header (8), message header (20), one key of 12 */
+		struct {
+			uint16_t cmd, channel;
+			uint32_t intent;
+			uint32_t chunk, left;
+			uint32_t service, length;
+			uint32_t msg_id, set, resource_type, resource_id, data_length;
+			uint32_t key, value_length, value;
+		} req = {
+			.cmd = 9, .channel = 1, .intent = 0, .chunk = 40, .left = 0,
+			.service = 0x00716572u,         /* "req" */
+			.length = 32, .msg_id = 0x47580001u, .set = 0,
+			.resource_type = 0x78677772u,   /* "rwgx" */
+			.resource_id = 0, .data_length = 12,
+			.key = 0x6c766c76u,             /* "vlvl" */
+			.value_length = 4, .value = level,
+		};
+
+		printf("adreno: rail: about to ask RPM for level %#x on \"rwgx\" 0 (key \"vlvl\", active set)\n", level);
+		if (!rpm_write(&tx, &req, sizeof(req))) {
+			printf("adreno: rail: no room in the pipe to RPM\n");
+			return;
+		}
+	}
+	for (unsigned ms = 0; ms < 500 && replies < 4; ms++) {
+		while (rpm_avail(&rx) >= 8) {
+			uint16_t hdr[4];
+			uint32_t skip = 8, words[16] = { 0 };
+
+			rpm_read(&rx, hdr, 8, false);
+			if (hdr[0] == 9) {
+				uint32_t data[4];
+
+				if (rpm_avail(&rx) < 16) {
+					break;
+				}
+				rpm_read(&rx, data, 16, false);
+				skip = 16 + data[2];
+			} else if (hdr[0] == 5) {
+				skip = 16;
+			}
+			if (rpm_avail(&rx) < ((skip + 7) & ~7u)) {
+				break;
+			}
+			rpm_read(&rx, words, skip < sizeof(words) ? skip : sizeof(words), false);
+			{
+				uint32_t t = rd(rx.tail);
+
+				settle();
+				wr(rx.tail, (t + ((skip + 7) & ~7u)) % rx.size);
+				settle();
+			}
+			replies++;
+			printf("adreno: rail: from RPM, command %u, %u bytes: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+			    hdr[0], skip, words[2], words[3], words[4], words[5], words[6], words[7], words[8], words[9], words[10],
+			    words[11]);
+		}
+		sleep_ms(1);
+	}
+	printf("adreno: rail: %u answers from RPM\n", replies);
+}
+
 /* ---- all of it together ---------------------------------------------------------------------------- */
 
 static bool(*const steps[])(void) = {
@@ -3656,6 +3835,13 @@ hakios_adreno_init(void)
 
 	if (PE_parse_boot_argn("display_probe", &only, sizeof(only)) && only) {
 		display_probe();
+	}
+	{
+		uint32_t level = 0;
+
+		if (PE_parse_boot_argn("gpu_rail", &level, sizeof(level)) && level != 0) {
+			gpu_rail_vote(level);
+		}
 	}
 	if (!PE_parse_boot_argn("adreno", &last_step, sizeof(last_step))) {
 		if (!(PE_parse_boot_argn("gpu", &only, sizeof(only)) && only) || !start_by_itself()) {
