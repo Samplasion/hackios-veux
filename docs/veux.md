@@ -98,7 +98,13 @@ Differences that need porting work:
      to the unpatched `MinidumpTADxe.efi`. Black screen, then crash dump mode. Upstream had already
      dropped `MinidumpTADxe` in `debde7c4`; restoring it is what breaks. `e51cd877` built with the
      pre-`8c321aab` `RamManagerDxe` plus `QcomWDogDxe`, `FontDxe` and `QcomMpmTimerDxe` restored, and
-     without `MinidumpTADxe`, boots to the Silicium logo (2026-12-05).
+     without `MinidumpTADxe`, boots to the Silicium logo (2026-12-05). In that build `QcomWDogDxe` and
+     `FontDxe` sit only in `APRIORI.inc`, so their files are not in the FV (GUID count 1);
+     `QcomMpmTimerDxe` and `RamManagerDxeLegacy` are (count 2). Which of the restored drivers are
+     needed is not tested yet.
+   - HakiOS UEFI (`hakios-uefi` `1c652289` patch on Mu `e51cd877`, same veux fixes, no payload,
+     `logdump` write disabled), packed with `mkxnuimg.py --device veux`: HakiOS logo, then reset
+     (XnuLoader's no-payload path), 2026-12-05.
    - Pitfall: an `INF` listed only in `APRIORI.inc` sets load order but is not put in the FV. A
      driver added there must also be listed in the FV body (`DXE.inc`). Check the built
      `FVMAIN.Fv` for the driver's GUID: it must appear twice (APRIORI list and the file itself).
