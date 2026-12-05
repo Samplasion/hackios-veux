@@ -1334,9 +1334,45 @@ space_off(struct gpu_space *space, uint32_t match)
  * passing the stale 6708-byte /vendor/firmware copy, not the 6860-byte
  * /vendor/firmware_mnt/image file that the phone's kernel actually loads.
  */
-#define ZAP_MEMORY              0x8ac1a000ull
+#define ZAP_MEMORY              zap_memory()
 #define ZAP_MEMORY_SIZE         0x2000u
 #define ZAP_METADATA            (ZAP_MEMORY + 0x10000ull)
+
+/*
+ * Which zap shader, and where: malmo's by default. Another blair phone names its own with boot-args
+ * adreno_zap=NAME (the files NAME.mdt, NAME.b00 ...) and adreno_zap_memory=ADDRESS (its device tree's
+ * gpu_micro_code region, 0x2000 bytes); the Redmi Note 11 Pro 5G (veux): a615_zap at 0x8b61a000.
+ */
+static char zap_name_arg[32] = "gen6_3_25_0_zap";
+static uint64_t zap_memory_arg = 0x8ac1a000ull;
+
+static void
+zap_config(void)
+{
+	static bool parsed;
+
+	if (!parsed) {
+		parsed = true;
+		PE_parse_boot_arg_str("adreno_zap", zap_name_arg, sizeof(zap_name_arg));
+		PE_parse_boot_argn("adreno_zap_memory", &zap_memory_arg, sizeof(zap_memory_arg));
+	}
+}
+
+static uint64_t
+zap_memory(void)
+{
+	zap_config();
+	return zap_memory_arg;
+}
+
+/* "NAME.mdt", "NAME.b00", ... */
+static const char *
+zap_file(char *name, size_t size, const char *suffix)
+{
+	zap_config();
+	snprintf(name, size, "%s.%s", zap_name_arg, suffix);
+	return name;
+}
 
 /* The call itself, retried while TrustZone says it was preempted; up to four arguments. */
 static int32_t
@@ -1485,8 +1521,9 @@ zap_header(uint64_t *phys)
 	const uint8_t *header;
 	uint64_t size = 0;
 	uint32_t segments, hashes;
+	char name[48];
 
-	header = image_file("fw", "gen6_3_25_0_zap.mdt", &size);
+	header = image_file("fw", zap_file(name, sizeof(name), "mdt"), &size);
 	if (header == NULL) {
 		return false;
 	}
@@ -2270,7 +2307,7 @@ step_zap_load(void)
 	volatile uint8_t *memory;
 	uint64_t mdtsize = 0, header = 0, answer = ~0ull;
 	uint32_t segments, min_addr = ~0u;
-	char name[32];
+	char name[48];
 
 	if (!cx_ready() || !core_is_on) {
 		return false;
@@ -2294,7 +2331,7 @@ step_zap_load(void)
 	 * the one loadable segment lands at offset 0 of the reserved region (the image is
 	 * relocatable: bit 27 of the segment's flags), not at its own p_paddr of 0x5000.
 	 */
-	mdt = image_file("fw", "gen6_3_25_0_zap.mdt", &mdtsize);
+	mdt = image_file("fw", zap_file(name, sizeof(name), "mdt"), &mdtsize);
 	if (mdt == NULL) {
 		return false;
 	}
@@ -2384,7 +2421,10 @@ step_zap_load(void)
 		if (p_type != 1 || (p_flags & 7u << 24) == 2u << 24 || p_memsz == 0 || p_filesz == 0) {
 			continue;        /* as Linux: not PT_LOAD, the hashes, or nothing to put there */
 		}
-		snprintf(name, sizeof(name), "gen6_3_25_0_zap.b%02u", i);
+		char suffix[8];
+
+		snprintf(suffix, sizeof(suffix), "b%02u", i);
+		zap_file(name, sizeof(name), suffix);
 		segment = image_file("fw", name, &size);
 		if (segment == NULL || size < p_filesz) {
 			printf("adreno: %u: segment %u (%s) is missing or short (%llu of %u bytes)\n", step, i, name, size,
@@ -3571,8 +3611,10 @@ start_by_itself(void)
 {
 	/* blair: no "a660_gmu.bin" -- there is no GMU firmware behind the wrapper -- and the zap shader is
 	 * gen6_3_25_0_zap.{mdt,b00,b01,b02}, not a660_zap.{mdt,b02}; see step_zap_load(). */
-	static const char *const files[] = { "a630_sqe.fw", "gen6_3_25_0_zap.mdt", "gen6_3_25_0_zap.b00",
-		                              "gen6_3_25_0_zap.b01", "gen6_3_25_0_zap.b02" };
+	static char zap[4][48];
+	const char *const files[] = { "a630_sqe.fw", zap_file(zap[0], sizeof(zap[0]), "mdt"),
+		                      zap_file(zap[1], sizeof(zap[1]), "b00"), zap_file(zap[2], sizeof(zap[2]), "b01"),
+		                      zap_file(zap[3], sizeof(zap[3]), "b02") };
 	const char *missing = NULL;
 	uint64_t size;
 

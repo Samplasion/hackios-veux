@@ -181,6 +181,13 @@ Differences that need porting work:
      `xnu-deps/build/mesa/out/libOSMesa.8.dylib` (14.8 MB). Needs Homebrew `bison` (3.8.2; macOS's
      2.3 fails on `%code` in `ir3_parser.y`), `flex`, `meson`, `ninja` and `llvm` (for `llvm-ar`) on
      PATH. theos and the iPhoneOS 16.5 SDK are `xnu-deps/theos-mac` (made by `xnu-deps/setup.sh`).
+   - GPU firmware pulled with root (Magisk, `su` over adb) from `/vendor/firmware` into `fw-gpu/`
+     (git-ignored): `a630_sqe.fw` 32456 bytes, `a615_zap.mdt` 6860, `.b00` 148, `.b01` 6712, `.b02`
+     1984. `/vendor/firmware_mnt/image` has no copy. The zap reserved region is `gpu_micro_code`,
+     `reg` `0x8b61a000` size `0x2000` (the node is named `@8aa1a000`); free up to `mpss_wlan` at
+     `0x8b800000`. `hakios.adreno.c` takes `adreno_zap=a615_zap adreno_zap_memory=0x8b61a000`
+     (`devices/veux/soc.args`). The metadata goes at region + `0x10000` (`0x8b62a000`), as on malmo:
+     outside any reserved region; unchecked on veux. Built, not run.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
