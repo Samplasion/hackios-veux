@@ -10,8 +10,10 @@ Rules for every change:
 - Nothing of Apple's, Xiaomi's or a vendor's is committed: no IPSW, firmware, kernelcache, device
   tree dump, board data file or screenshot showing personal data. Pull firmware from the phone at
   build time.
-- Nothing is written to the phone's storage without asking the user first. The supported path is
-  `fastboot boot` of the Mu-Silicium UEFI and running from RAM.
+- Nothing is written to the phone's storage without asking the user first. This phone's bootloader
+  refuses `fastboot boot`, so the supported path is the HakiOS UEFI image on the inactive slot's boot
+  partition (`boot_b`), with Android left on slot `a` (docs/veux.md, Order step 2). Never write slot
+  `a` or the bootloader.
 - Credit and keep the licence of every piece of code taken from another port.
 
 ## Languages and crates

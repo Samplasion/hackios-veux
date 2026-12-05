@@ -67,8 +67,13 @@ Differences that need porting work:
 
 1. Board: `board.dts` from the phone's live tree (`adb shell su -c 'cat /sys/firmware/fdt'`), checked
    against Mu-Silicium's `veux.dts`.
-2. Boot: Mu-Silicium veux UEFI with `fastboot boot`, then the HakiOS loader; first goal is the kernel
-   log on the framebuffer. Nothing is flashed. Check first that this bootloader accepts `fastboot boot`.
+2. Boot: HakiOS's Mu-Silicium veux UEFI (`python3 mkxnuimg.py --device veux`), then the HakiOS
+   loader; first goal is the kernel log on the framebuffer. This phone's bootloader refuses
+   `fastboot boot` (2026-12-05: `FAILED (remote: 'unknown command')`), so the image goes to the
+   inactive slot's boot partition only, with the user's consent each time:
+   `fastboot flash boot_b xnu-veux.img`, `fastboot set_active b`, `fastboot reboot`. Back to Android:
+   power + volume-down for fastboot, then `fastboot set_active a`, `fastboot reboot`. Slot `a` and
+   the bootloader (anti-rollback index 1: never downgrade it) are never written.
 3. Display console and the APFS ramdisk from RAM.
 4. Touch (GT9896) and buttons (PMIC PON).
 5. GPU: malmo's `gpu=1` Adreno 619 freedreno path, CPU rendering as fallback; then Metal (references:
