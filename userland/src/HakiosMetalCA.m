@@ -1603,6 +1603,30 @@ hm_ca_nearest(NSString *frag)
 
 /* The module to compile for FUNCTION (of the pipeline labelled PIPELINE, vertex stage or not): its variant when
  * CoreAnimation's labels name one, else what the function itself has. */
+/* the window server's default.metallib: boot-arg ca_metallib= (inject.c answers QuartzCore's lookups with it), else
+ * where the image put it of old */
+static NSString *
+hm_ca_metallib(void)
+{
+	static NSString *path;
+	static dispatch_once_t once;
+
+	dispatch_once(&once, ^{
+		char args[1024] = "", *at, *end;
+		size_t size = sizeof(args) - 1;
+
+		path = @"/redwood/share/ca-share/QuartzCore-default.metallib";
+		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "ca_metallib=")) != NULL) {
+			at += strlen("ca_metallib=");
+			for (end = at; *end != '\0' && *end != ' '; end++) {
+			}
+			*end = '\0';
+			if (*at != '\0') path = [[NSString alloc] initWithUTF8String:at];
+		}
+	});
+	return path;
+}
+
 static NSData *
 hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
 {
@@ -1622,7 +1646,7 @@ hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
 
 			if (device == nil) device = MTLCreateSystemDefaultDevice();   /* (the function's own answered nil) */
 			NSError *e = nil;
-			id lib = [device newLibraryWithURL:[NSURL fileURLWithPath:@"/redwood/share/ca-share/QuartzCore-default.metallib"]
+			id lib = [device newLibraryWithURL:[NSURL fileURLWithPath:hm_ca_metallib()]
 						     error:&e];
 			hm_print("inplace_copy for edr_scale: device %s, library %s%s\n", device ? "yes" : "nil", lib ? "opened" : "not opened: ",
 				 lib ? "" : [[e description] UTF8String]);
@@ -2486,7 +2510,7 @@ hm_print_callers(const char *what)
 	/* QuartzCore's of this image (the iPhone X's) has no default.metallib beside it; the one made of its own functions
 	 * file (hakios: merge_metallib.py, the four uber shaders, one variant each -- hm_bitcode_for() picks the variant a
 	 * pipeline needs) stands in for it, from where the image puts it */
-	NSString *ours = @"/redwood/share/ca-share/QuartzCore-default.metallib";
+	NSString *ours = hm_ca_metallib();
 	NSString *beside = [frame stringByAppendingPathComponent:@"default.metallib"];
 	if ([path rangeOfString:@"QuartzCore.framework"].location != NSNotFound && ![fm fileExistsAtPath:beside] &&
 	    [fm fileExistsAtPath:ours]) {
