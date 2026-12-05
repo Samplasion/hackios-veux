@@ -235,6 +235,16 @@ Differences that need porting work:
    - `cpus=2` (2026-12-05, `bootcpu=7 cpus=2 cpufreq=1 gpu=1 ...`, 300 s, `logs/181632-run.log`): both
      cores are A78s (`cpufreq: group 1 (2 of our cores) ... 2208 MHz`); returned cleanly. User report:
      home screen, noticeably faster than one core.
+   - `cpus=8` (2026-12-05, `logs/182328-run.log`): 7 cores run (core 0 stays the loader's): `cpufreq:
+     group 0 (5 of our cores): row 6 -> 9 ..., 1804 MHz` (A55s), group 1 (2) at 2208 MHz; returned
+     cleanly. Frames 4 to 51 a second, about 12 ms each in the framebuffer driver (5 ms on one core).
+     User report: home screen; apps finish loading faster than on two cores; drawing is the limit.
+   - GPU clock: blair votes rails through RPM (`qcom,rpm-smd`), not RPMh, hence no `gfx.lvl` in step 1.
+     The GPU rail is `pm6125_s8_level` (resource `rwgx`). Table (speed bin 0): 266 MHz at level
+     `0x40`, 390 `0x80`, 490 `0xc0`, 650 `0x100`, 770 `0x140`, 840 `0x180`, 900 `0x1a0`. Step 17 runs
+     gfx3d at 300 MHz from GPLL0; the GPU PLL reads 0 (off). `core_khz` is only set through a GMU, so
+     the driver reports 0 MHz. Raising the clock needs an `rwgx` vote over RPM's `rpm_requests` channel
+     (malmo's `hakios.mpss.c` opens it), then the GPU PLL.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
