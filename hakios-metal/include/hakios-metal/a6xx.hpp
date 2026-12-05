@@ -48,11 +48,18 @@ inline constexpr uint32_t kCsSharedMemSize = 32 * 1024;      // not-in-headers: 
 inline constexpr uint32_t kThreadsizeBase = 64;              // not-in-headers: freedreno_devices.py A6xxGPUInfo default threadsize_base
 inline constexpr uint32_t kMaxWaves = 16;                    // not-in-headers: freedreno_devices.py A6xxGPUInfo default max_waves
 inline constexpr uint32_t kWaveGranularity = 2;              // not-in-headers: freedreno_devices.py, the A615-A619 entry (wave_granularity)
+// Where GMEM sits in the texture unit's address space (UCHE_GMEM_RANGE_MIN): what a framebuffer fetch in a tile reads
+// through, the bin's place added to it (turnip's gmem_base + gmem_offset). Linux's a6xx_gpu.c puts it at 0x100000 on
+// a chip outside the A650 family, and the kernel here programs the same (hakios.adreno.c, uche_gmem_range_min). With 0
+// the fetch read below the range and got 00 00 00 00: CoreAnimation's label shadows and widget corners, drawn by fetch in
+// SpringBoard's GMEM passes, came out black (veux; probe 9u in GMEM).
+inline constexpr uint64_t kGmemBase = 0x00100000;           // not-in-headers: hakios.adreno.c UCHE_GMEM_RANGE_MIN; Linux a6xx_gpu.c
 #else
 // From Mesa's src/freedreno/common/freedreno_devices.py: the entry for chip_id ...06030500 ("Adreno 7c+ Gen 3", every
 // speedbin of the A635) is a6xx_base + a6xx_gen4 with num_ccu = 2.
 
 inline constexpr uint32_t kChipId = 0x06030500;             // not-in-headers: freedreno_devices.py GPUId(chip_id=0x..06030500)
+inline constexpr uint64_t kGmemBase = 0;                     // not-in-headers: the A650 family's GMEM at 0 (Linux a6xx_gpu.c)
 inline constexpr bool kHasLpac = true;                       // not-in-headers: freedreno_devices.py a6xx_gen4.has_lpac
 inline constexpr bool kSupportsDoubleThreadsize = true;      // not-in-headers: freedreno_devices.py a6xx_base.supports_double_threadsize
 // CP_LOAD_STATE6_0_NUM_UNIT for a shader (ST6_SHADER) is capped at this many instruction groups: Mesa's comment says

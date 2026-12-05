@@ -329,6 +329,19 @@ Differences that need porting work:
        right, 4096 of 4096) and the three GMEM checks built on it; bicubic over a step; `tri_tex39_fs` refused by the
        reader (`FLOAT constant of a non-float type`). The driver itself carries no prebuilt shader (only `null_fs`,
        compiled on the phone), so CoreAnimation never ran gen4 code: the label boxes and corners are not this.
+     - The label boxes and widget corners: framebuffer fetch in GMEM. SpringBoard's heavy passes are drawn in GMEM by
+       default (`metal_gmem_draws` defaults to 56; `0.3` to `1.5 passes in GMEM` in the fps lines), and `TcimBdso` (the
+       label shadow) and the corners' `Isup` variants blend by reading `dest_0` through fetch. The fetch's descriptor
+       put the bin at 0, but the A619's GMEM is at 0x100000 in the texture unit's addresses (UCHE_GMEM_RANGE_MIN,
+       `hakios.adreno.c`; Linux puts it at 0 only for the A650 family), so every fetch in a tile read `00 00 00 00`.
+       Found by Neon (the user's report, checked against the code and logs here); `a6xx::kGmemBase` now adds it. Probe
+       (`logs/231808-run.log`): every fetch check right in GMEM and sysmem, float4 and half4; CoreAnimation's own
+       `TcimBdsoA2Xhf_Ialp`, read off the phone's QuartzCore, leaves a Clear unchanged (4096 of 4096; before, 4096
+       black); 207 ok, 4 fail. On the phone the label boxes and the black corners are gone (user). Also: a parallel
+       render encoder's sub-buffers now get the boot-args' settings (`hm_cb_configure`; they had the core's GMEM
+       default). The kernel's `GMEM_BASE` parameter still answers 0; nothing reads it.
+     - Next (user photo, Control Center): the connectivity toggles' round backgrounds are missing, the brightness
+       slider's icon is a square, and the media controls' previous and next buttons are rectangles.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does

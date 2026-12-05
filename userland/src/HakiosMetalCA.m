@@ -557,6 +557,7 @@ static BOOL hm_fps_on(void);                          /* metal_fps: command buff
 #define HM_CACHE_DIR  "/private/var/db/hakios-metal-cache"     /* compiled stages, kept across boots by var_store */
 #define HM_CACHE_SEED "/redwood/share/hakios-metal-cache"     /* the same, baked into the image (read-only) */
 static BOOL hm_gmem_on(void);                         /* metal_gmem=1: tiled rendering where a pass allows it */
+static void hm_cb_configure(hakios_metal_cb *cb);     /* a core command buffer given the boot-args' settings */
 - (void)hakiosShadowYCbCr:(IOSurfaceRef)surface format:(MTLPixelFormat)format;
 - (void)hakiosRefreshShadow;
 - (void)hakiosSetDeallocator:(void (^)(void *, NSUInteger))deallocator bytes:(void *)bytes length:(NSUInteger)length;
@@ -5279,17 +5280,7 @@ HM_REFUSES_OUT_LOUD
 	_queue = [queue retain];
 	_cb = hakios_metal_cb_new([queue hakiosQueue]);
 	_createdAt = hm_now();
-	if (_cb != NULL) {
-		hakios_metal_cb_skip_refused(_cb, !hm_strict());
-		hakios_metal_cb_set_profile(_cb, hm_fps_on());
-		hakios_metal_cb_set_gmem(_cb, hm_gmem_on() || hm_gmem_draws() != 0);
-		hakios_metal_cb_set_gmem_min_draws(_cb, hm_gmem_draws());
-		hakios_metal_cb_set_gmem_binning(_cb, (hm_gmem_off() & 16) == 0);   /* metal_gmem_off's 16: every draw in every tile */
-		hakios_metal_cb_set_null_fs_textures(_cb, (hm_gmem_off() & 32) != 0);   /* 32: no texture reads, to time the shaders alone */
-		hakios_metal_cb_set_gmem_off(_cb, hm_gmem_off());
-		hakios_metal_cb_set_gmem_tuned(_cb, (hm_gmem_off() & 8) == 0);   /* metal_gmem_off's 8: GMEM wherever a pass can have it */
-		hakios_metal_cb_set_profile_draws(_cb, hm_fps_draws());
-	}
+	hm_cb_configure(_cb);
 	_owesSlot = YES;
 	return self;
 }
@@ -5876,6 +5867,29 @@ hm_fps_on(void)
 		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_fps") != NULL;
 	}
 	return on != 0;
+}
+
+/*
+ * A core command buffer given the boot-args' settings: every one the plug-in makes, a command buffer's own and a
+ * parallel render encoder's sub-buffers alike. The core's own default is GMEM on (CommandBuffer::gmem_), and the
+ * sub-buffers were made without this: their passes went to GMEM, where a framebuffer fetch reads 00 00 00 (probe 9u),
+ * and CoreAnimation's label shadows (TcimBdso, a darken source over read by fetch) drew black boxes on veux.
+ */
+static void
+hm_cb_configure(hakios_metal_cb *cb)
+{
+	if (cb == NULL) {
+		return;
+	}
+	hakios_metal_cb_skip_refused(cb, !hm_strict());
+	hakios_metal_cb_set_profile(cb, hm_fps_on());
+	hakios_metal_cb_set_gmem(cb, hm_gmem_on() || hm_gmem_draws() != 0);
+	hakios_metal_cb_set_gmem_min_draws(cb, hm_gmem_draws());
+	hakios_metal_cb_set_gmem_binning(cb, (hm_gmem_off() & 16) == 0);   /* metal_gmem_off's 16: every draw in every tile */
+	hakios_metal_cb_set_null_fs_textures(cb, (hm_gmem_off() & 32) != 0);   /* 32: no texture reads, to time the shaders alone */
+	hakios_metal_cb_set_gmem_off(cb, hm_gmem_off());
+	hakios_metal_cb_set_gmem_tuned(cb, (hm_gmem_off() & 8) == 0);   /* metal_gmem_off's 8: GMEM wherever a pass can have it */
+	hakios_metal_cb_set_profile_draws(cb, hm_fps_draws());
 }
 
 /* one buffer done (GPU seconds, commit-to-completion seconds, what it held) or one frame presented (present set) */
@@ -8348,10 +8362,94 @@ hm_luma_boost_left_out(const char *program)
 	return !keep;
 }
 
+static BOOL
+hm_dumping_textures(void)
+{
+	static int on = -1;
+
+	if (on < 0) {
+		char args[1024] = "";
+		size_t size = sizeof(args) - 1;
+
+		on = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_dump=tex:") != NULL;
+	}
+	return on == 1;
+}
+
+/*
+ * boot-arg metal_dump=tex:WORD (a diagnostic, beside metal_trace): for a draw whose trace line holds WORD ('_' for a
+ * space), its first 24 kinds: each texture it samples -- usage, origin, and each channel's lowest and highest byte over a
+ * grid of at most 32 x 32 texels, read as the CPU sees it when the draw is encoded (a texture an earlier pass of the same
+ * command buffer draws is not drawn yet) -- and the first 96 bytes of each fragment buffer. For the black label boxes
+ * (veux): what CoreAnimation's TcimBdso reads its mask and colour from.
+ */
+static void
+hm_dump_textures(const char *line, hakios_metal_texture *const *textures, unsigned count, hakios_metal_buffer *const *buffers,
+		 const uint64_t *offsets, unsigned buffer_count)
+{
+	static char word[64];
+	static int state = -1;
+	static NSMutableSet *seen;
+
+	if (state < 0) {
+		char args[1024] = {0};
+		size_t size = sizeof(args) - 1;
+		const char *at;
+
+		state = 0;
+		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && (at = strstr(args, "metal_dump=tex:")) != NULL) {
+			at += strlen("metal_dump=tex:");
+			for (size_t i = 0; i + 1 < sizeof(word) && at[i] != '\0' && at[i] != ' '; i++) word[i] = at[i] == '_' ? ' ' : at[i];
+			state = word[0] != '\0';
+			seen = [[NSMutableSet alloc] init];
+		}
+	}
+	if (state != 1 || line == NULL || strstr(line, word) == NULL) return;
+	@synchronized ([NSMutableSet class]) {
+		NSString *key = @(line);
+		if ([seen count] >= 24 || [seen containsObject:key]) return;
+		[seen addObject:key];
+	}
+	hm_print("tex: %s\n", line);
+	for (unsigned i = 0; i < count; i++) {
+		hakios_metal_texture *t = textures[i];
+		if (t == NULL) continue;
+		const unsigned w = hakios_metal_texture_width(t), h = hakios_metal_texture_height(t), bpp = hakios_metal_texture_bytes_per_pixel(t);
+		unsigned lo[4] = {255, 255, 255, 255}, hi[4] = {0, 0, 0, 0}, read = 0;
+		uint8_t px[16];
+
+		for (unsigned gy = 0; gy < 32 && bpp != 0 && bpp <= 16; gy++) {
+			for (unsigned gx = 0; gx < 32; gx++) {
+				const unsigned x = (unsigned)((uint64_t)w * (2 * gx + 1) / 64), y = (unsigned)((uint64_t)h * (2 * gy + 1) / 64);
+				if (x >= w || y >= h || hakios_metal_texture_read(t, x, y, 1, 1, px, bpp) != 0) continue;
+				read++;
+				for (unsigned c = 0; c < 4 && c < bpp; c++) {
+					if (px[c] < lo[c]) lo[c] = px[c];
+					if (px[c] > hi[c]) hi[c] = px[c];
+				}
+			}
+		}
+		hm_print("tex:   t%u %ux%u fmt %u usage 0x%x origin %u surface %u: %u texels read; bytes 0..%u lowest %02x %02x %02x %02x highest %02x %02x %02x %02x\n",
+			 i, w, h, hakios_metal_texture_format(t), hakios_metal_texture_usage(t), hakios_metal_texture_origin(t),
+			 hakios_metal_texture_iosurface(t), read, bpp < 4 ? bpp : 4, lo[0], lo[1], lo[2], lo[3], hi[0], hi[1], hi[2], hi[3]);
+	}
+	for (unsigned i = 0; i < buffer_count; i++) {
+		if (buffers[i] == NULL) continue;
+		const uint8_t *bytes = (const uint8_t *)hakios_metal_buffer_contents(buffers[i]);
+		const uint64_t length = hakios_metal_buffer_length(buffers[i]);
+		if (bytes == NULL || offsets[i] >= length) continue;
+		const uint64_t n = length - offsets[i] < 96 ? length - offsets[i] : 96;
+		char hex[2 * 96 + 1];
+		for (uint64_t k = 0; k < n; k++) snprintf(hex + 2 * k, 3, "%02x", bytes[offsets[i] + k]);
+		hm_print("tex:   fragment buffer %u (%llu bytes from %llu): %s\n", i, (unsigned long long)(length - offsets[i]),
+			 (unsigned long long)offsets[i], hex);
+	}
+}
+
 /* YES when the draw is to be left out (metal_skip); prints the kind once when tracing */
 static BOOL
 hm_trace_draw(const void *which, const char *program, const struct hakios_metal_render_pass *pass, hakios_metal_texture *const *textures, unsigned count,
-	      unsigned primitive, unsigned blend)
+	      unsigned primitive, unsigned blend, hakios_metal_buffer *const *buffers, const uint64_t *offsets, unsigned buffer_count)
 {
 	static NSMutableSet *seen;
 	static unsigned printed;
@@ -8359,7 +8457,7 @@ hm_trace_draw(const void *which, const char *program, const struct hakios_metal_
 	const char *skip = hm_skip_word();
 	BOOL skipped;
 
-	if (!hm_tracing() && skip == NULL) {
+	if (!hm_tracing() && skip == NULL && !hm_dumping_textures()) {
 		return NO;
 	}
 	line = [NSMutableString stringWithFormat:@"%s (%p fc%@) prim %u into %ux%u fmt %u load %u%s%s", program, which, hm_constants_of(which), primitive,
@@ -8372,6 +8470,7 @@ hm_trace_draw(const void *which, const char *program, const struct hakios_metal_
 			hakios_metal_texture_format(textures[i]), hakios_metal_texture_iosurface(textures[i]) != 0 ? " (surface)" : ""];
 	}
 	skipped = skip != NULL && strstr([line UTF8String], skip) != NULL;
+	if (buffers != NULL) hm_dump_textures([line UTF8String], textures, count, buffers, offsets, buffer_count);
 	if (!hm_tracing() || printed >= 3000) {
 		return skipped;
 	}
@@ -8479,7 +8578,7 @@ hm_trace_draw(const void *which, const char *program, const struct hakios_metal_
 	hakios_metal_program *program = [_pipeline hakiosProgramFor:fs offsets:_fsOffsets count:_fsHighest];
 
 	hm_dump_config(hakios_metal_program_name(program), fs, _fsOffsets, _fsHighest);
-	if (hm_trace_draw([_pipeline hakiosProgram], hakios_metal_program_name([_pipeline hakiosProgram]), &_pass, fsTex, _fsHighestTexture, (unsigned)primitive, 0)) {
+	if (hm_trace_draw([_pipeline hakiosProgram], hakios_metal_program_name([_pipeline hakiosProgram]), &_pass, fsTex, _fsHighestTexture, (unsigned)primitive, 0, fs, _fsOffsets, _fsHighest)) {
 		return;
 	}
 	if (hm_luma_boost_left_out(hakios_metal_program_name([_pipeline hakiosProgram]))) {
@@ -8812,9 +8911,7 @@ HM_REFUSES_OUT_LOUD
 {
 	struct hakios_metal_render_pass pass = _pass;
 	hakios_metal_cb *sub = hakios_metal_cb_new([(HakiosMetalCommandQueue *)[_commandBuffer commandQueue] hakiosQueue]);
-	if (sub != NULL) {
-		hakios_metal_cb_skip_refused(sub, !hm_strict());
-	}
+	hm_cb_configure(sub);
 
 	[_lock lock];
 	const BOOL first = [_subs count] == 0;

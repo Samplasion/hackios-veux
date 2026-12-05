@@ -98,6 +98,9 @@
 #include "../tests/fixtures/tri_cube_fs_bc.hpp"
 #include "../tests/fixtures/tri_hcolor_fs_bc.hpp"
 #include "../tests/fixtures/tri_fb_fs_bc.hpp"
+#include "../tests/fixtures/tri_fbh_fs_bc.hpp"
+#include "../tests/fixtures/ca_quad_vs_bc.hpp"
+#include "../tests/fixtures/tri_fbv_fs_bc.hpp"
 #include "../tests/fixtures/tri_ms_fs_bc.hpp"
 #include "../tests/fixtures/tri_fw_fs_bc.hpp"
 #include "../tests/fixtures/tri_hcolor_vs_bc.hpp"
@@ -478,6 +481,60 @@ static const Stage& onPhone(const Stage& fixture) {
         it = compiled.emplace(&fixture, c).first;
     }
     return it->second ? it->second->stage : fixture;
+}
+
+// The bitcode of one of CoreAnimation's specialised fragment variants, read off the phone's own QuartzCore at run time
+// (nothing of Apple's is in this repository): pipelines.desc's section 1 lists the functions' labels in the order of the
+// functions file, which holds one metallib after another (as userland/src/HakiosMetalCA.m's hm_ca_load reads them).
+// Empty with *WHY when the file or the label is not there.
+static std::vector<uint8_t> caVariant(const std::string& label, std::string* why) {
+    const std::string dir = "/System/Library/Frameworks/QuartzCore.framework/default.pipelinelib/";
+    auto slurp = [](const std::string& path) {
+        std::vector<uint8_t> v;
+        FILE* f = fopen(path.c_str(), "rb");
+        if (f == nullptr) return v;
+        uint8_t chunk[65536];
+        size_t n;
+        while ((n = fread(chunk, 1, sizeof chunk, f)) > 0) v.insert(v.end(), chunk, chunk + n);
+        fclose(f);
+        return v;
+    };
+    const std::vector<uint8_t> d = slurp(dir + "pipelines.desc"), f = slurp(dir + "functions");
+    auto u32 = [](const std::vector<uint8_t>& b, size_t at) { uint32_t v = 0; if (at + 4 <= b.size()) memcpy(&v, b.data() + at, 4); return v; };
+    auto u64 = [](const uint8_t* p) { uint64_t v; memcpy(&v, p, 8); return v; };
+    if (d.size() < 8 || f.empty()) { *why = "no " + dir; return {}; }
+    const uint32_t sections = u32(d, 0);
+    if (sections < 2 || sections > 16) { *why = "pipelines.desc: " + std::to_string(sections) + " sections"; return {}; }
+    const uint32_t off1 = u32(d, 4 + 4), n = u32(d, off1);
+    size_t at = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t r = u32(d, off1 + 4 + 4 * i);
+        const size_t s = size_t(off1) + r + 16;
+        const std::string name = s < d.size() ? std::string(reinterpret_cast<const char*>(d.data() + s), strnlen(reinterpret_cast<const char*>(d.data() + s), d.size() - s)) : "";
+        const uint8_t* m = at < f.size() ? static_cast<const uint8_t*>(memmem(f.data() + at, f.size() - at, "MTLB", 4)) : nullptr;
+        if (m == nullptr || size_t(m - f.data()) + 0x58 > f.size()) break;
+        const uint64_t total = u64(m + 0x10);
+        if (size_t(m - f.data()) + total > f.size()) break;
+        if (name == label) {
+            const uint64_t funcs = u64(m + 0x18), bc = u64(m + 0x48);
+            uint32_t entry;
+            memcpy(&entry, m + funcs + 4, 4);
+            uint64_t offt = ~0ull, mdsz = 0;
+            for (uint64_t q = funcs + 8; q + 6 <= funcs + 4 + entry && q + 6 <= total;) {
+                if (memcmp(m + q, "ENDT", 4) == 0) break;
+                uint16_t len;
+                memcpy(&len, m + q + 4, 2);
+                if (memcmp(m + q, "OFFT", 4) == 0 && len == 24) offt = u64(m + q + 6 + 16);
+                if (memcmp(m + q, "MDSZ", 4) == 0 && len == 8) mdsz = u64(m + q + 6);
+                q += 6 + len;
+            }
+            if (offt == ~0ull || mdsz == 0 || bc + offt + mdsz > total) { *why = label + ": no bitcode in its library"; return {}; }
+            return std::vector<uint8_t>(m + bc + offt, m + bc + offt + mdsz);
+        }
+        at = size_t(m - f.data()) + size_t(total);
+    }
+    *why = label + ": not among pipelines.desc's " + std::to_string(n) + " labels";
+    return {};
 }
 
 static const char* dimName(uint8_t dim) {
@@ -4273,8 +4330,17 @@ int main(int argc, char** argv) {
         // a fetch that read nothing would leave 00 00 00 ff, one that read the clear twice 80 bf 40 ff. Then the two
         // draws without the barrier (Options::fbReadBarrier off): reported, not judged -- whatever it gives says what the
         // barrier is for on this GPU, a measurement either way.
-        if (t) {
-            const Program fbProg{onPhone(kernels::tri_flat_vs_air), onPhone(kernels::tri_fb_fs_air), Linkage{}, "tri_fb"};
+        // Then the same with tri_fbh_fs, its half4 twin (CoreAnimation reads dest_0 as a half4), compiled here: no host
+        // fixture of it, and none is wanted -- the phone's compiler is what CoreAnimation's shaders go through.
+        std::shared_ptr<CompiledStage> fbHalf;
+        if (t && hasCompiler()) {
+            std::string fwhy;
+            fbHalf = compileStage(kernels::tri_fbh_fs_bc, kernels::tri_fbh_fs_bc_size, &fwhy);
+            if (fbHalf == nullptr) report(false, "compile tri_fbh_fs.ll on the phone: " + fwhy);
+            else std::printf("probe: listing tri_fbh_fs.ll {\n%s\nprobe: } listing tri_fbh_fs.ll\n", fbHalf->listing.c_str());
+        }
+        for (int half = 0; t && half < (fbHalf ? 2 : 1); half++) {
+            const Program fbProg{onPhone(kernels::tri_flat_vs_air), half ? fbHalf->stage : onPhone(kernels::tri_fb_fs_air), Linkage{}, half ? "tri_fbh" : "tri_fb"};
             const uint32_t once = 0xff40bf80u, twice = 0xff8040bfu;
             // Each kind: GMEM or sysmem; one draw or two; ordered by the rasterizer (fbReadOrdered, the default), by the
             // barrier, or by neither (a measurement, not judged: what the ordering is for on this GPU)
@@ -4321,7 +4387,7 @@ int main(int argc, char** argv) {
                 }
                 const std::string counts = "; " + std::to_string(onceCount) + " read the clear (80 bf 40 ff), " + std::to_string(twiceCount) +
                                            " read the first draw (bf 40 80 ff), " + std::to_string(zeroCount) + " read nothing (00 00 00 ff)";
-                const std::string label = std::string("framebuffer fetch, ") + (k.two ? "two draws in one pass" : "one draw over a Clear") +
+                const std::string label = std::string(half ? "framebuffer fetch of a half4, " : "framebuffer fetch, ") + (k.two ? "two draws in one pass" : "one draw over a Clear") +
                                           (k.gmem ? " (GMEM" : " (sysmem") + (k.order == 0 ? ", raster order)" : k.order == 1 ? ", barrier)" : ", NEITHER: a measurement, not judged)");
                 if (k.order == 2) {
                     report(ok && completed(*cb), label + ": " + describeTexture(rb, "bf 40 80 ff") + counts + status(*cb, gpu));
@@ -4330,6 +4396,129 @@ int main(int argc, char** argv) {
                            label + ": " + describeTexture(rb, k.two ? "bf 40 80 ff" : "80 bf 40 ff") + counts + status(*cb, gpu));
                 }
                 if (!completed(*cb)) break;
+            }
+        }
+        // 9ca. CoreAnimation's own label shadow: TcimBdsoA2Xhf_Ialp (fixed_frag_lph_cph specialised: an A8 mask's alpha
+        // times the colour varying, darkened by the luminance of what is under it, over what is under it, read by
+        // framebuffer fetch as a half4), read off the phone's QuartzCore and drawn by ca_quad_vs over the whole target
+        // after a Clear to 40 80 bf ff. With a mask of zeros the output IS the target as it was: every pixel 40 80 bf ff,
+        // and the black boxes under SpringBoard's labels (veux) are pixels that came out 00 00 00. With a mask of ff
+        // and the colour (0, 0, 0, 0.5) every pixel is darkened by the same amount: reported, the first pixel, not judged.
+        if (t && hasCompiler()) {
+            std::string cwhy;
+            const std::vector<uint8_t> fsBc = caVariant("com.apple.coreanimation.frag.TcimBdsoA2Xhf_Ialp", &cwhy);
+            std::shared_ptr<CompiledStage> caFs, caVs;
+            if (!fsBc.empty()) caFs = compileStage(fsBc.data(), fsBc.size(), &cwhy);
+            if (caFs != nullptr) caVs = compileStage(kernels::ca_quad_vs_bc, kernels::ca_quad_vs_bc_size, &cwhy);
+            std::unique_ptr<CompiledProgram> caProg;
+            if (caVs != nullptr) caProg = linkProgram(caVs, caFs, PixelFormat::kRGBA8Unorm, &cwhy);
+            if (caProg == nullptr) {
+                report(false, "CoreAnimation's TcimBdsoA2Xhf_Ialp, read off the phone, compiled and linked: " + cwhy);
+            } else {
+                std::printf("probe: listing TcimBdsoA2Xhf_Ialp {\n%s\nprobe: } listing TcimBdsoA2Xhf_Ialp\n", caFs->listing.c_str());
+                TextureDesc md;
+                md.format = PixelFormat::kA8Unorm;
+                md.width = md.height = 64;
+                md.usage = kTextureUsageRead;
+                auto mask = Texture::make(gpu, md, &cwhy);
+                auto uni = newBuffer(gpu, 256, &cwhy), lod = newBuffer(gpu, 64, &cwhy);
+                Sampler smp;
+                if (mask == nullptr || uni == nullptr || lod == nullptr || !makeSampler(SamplerDesc{}, &smp, &cwhy)) {
+                    report(false, "TcimBdso: a 64x64 A8 mask, its buffers and a sampler: " + cwhy);
+                } else {
+                    memset(uni->contents(), 0, 256);
+                    memset(lod->contents(), 0, 64);
+                    for (int fill : {0x00, 0xff}) {
+                        std::vector<uint8_t> m(64 * 64, uint8_t(fill));
+                        mask->replace(0, 0, 64, 64, m.data(), 64, &cwhy);
+                        fillBo(*t, canary);
+                        RenderPass rp;
+                        rp.color0 = t.get();
+                        rp.load = LoadAction::kClear;
+                        rp.clearColor[0] = 0.25;
+                        rp.clearColor[1] = 0.5;
+                        rp.clearColor[2] = 0.75;
+                        rp.clearColor[3] = 1.0;
+                        Bindings fsb;
+                        fsb.buffers = {Binding{}, Binding{uni.get(), 0}, Binding{lod.get(), 0}};
+                        fsb.textures = {nullptr, nullptr, nullptr, mask.get()};
+                        fsb.samplers = {&smp};
+                        auto cb = queue->commandBuffer();
+                        // (GMEM, the probe's default: SpringBoard's heavy passes, where the boxes were, are drawn in GMEM,
+                        // metal_gmem_draws=56)
+                        bool ok = cb->draw(caProg->program, rp, drawOf(0, 6), Bindings{}, fsb);
+                        if (ok) { cb->commit(); cb->waitUntilCompleted(); }
+                        std::vector<uint8_t> bo = textureBo(*t);
+                        uint32_t same = 0, black = 0, px0 = 0;
+                        for (uint32_t k = 0; k < W * H; k++) {
+                            uint32_t px;
+                            memcpy(&px, bo.data() + (k / W) * t->bytesPerRow() + (k % W) * 4, 4);
+                            if (k == 0) px0 = px;
+                            same += px == 0xffbf8040u;
+                            black += (px & 0x00ffffffu) == 0;
+                        }
+                        const std::string what = std::string("CoreAnimation's TcimBdsoA2Xhf_Ialp over a Clear to 40 80 bf ff, mask ") + (fill ? "ff" : "00") + ": " +
+                                                 std::to_string(same) + " of 4096 pixels unchanged, " + std::to_string(black) + " black; pixel 0 " + hex8(px0) +
+                                                 (ok ? status(*cb, gpu) : ": " + cb->error());
+                        report(fill ? ok && completed(*cb) : ok && completed(*cb) && same == W * H, what);
+                    }
+                    // 9cb. what sets the label shadow's fetch apart from tri_fbh_fs's, which reads right: one at a time. Each
+                    // over a Clear to 40 80 bf ff; tri_fbh_fs and tri_fbv_fs leave 80 bf 40 ff, TcimBdso (mask 00) 40 80 bf ff.
+                    auto fetchRun = [&](const Program& prog, const Bindings& fsb, uint32_t want, const std::string& label) {
+                        fillBo(*t, canary);
+                        RenderPass rp;
+                        rp.color0 = t.get();
+                        rp.load = LoadAction::kClear;
+                        rp.clearColor[0] = 0.25;
+                        rp.clearColor[1] = 0.5;
+                        rp.clearColor[2] = 0.75;
+                        rp.clearColor[3] = 1.0;
+                        auto cb = queue->commandBuffer();
+                        render::Options so;
+                        so.gmem = false;   // (sysmem, as above)
+                        bool ok = cb->draw(prog, rp, drawOf(0, 6), Bindings{}, fsb, so);
+                        if (ok) { cb->commit(); cb->waitUntilCompleted(); }
+                        std::vector<uint8_t> bo = textureBo(*t);
+                        uint32_t right = 0, black = 0, px0 = 0;
+                        for (uint32_t k = 0; k < W * H; k++) {
+                            uint32_t px;
+                            memcpy(&px, bo.data() + (k / W) * t->bytesPerRow() + (k % W) * 4, 4);
+                            if (k == 0) px0 = px;
+                            right += px == want;
+                            black += (px & 0x00ffffffu) == 0;
+                        }
+                        report(ok && completed(*cb) && right == W * H, "fetch apart: " + label + ": " + std::to_string(right) + " of 4096 right, " +
+                                                                           std::to_string(black) + " black; pixel 0 " + hex8(px0) +
+                                                                           (ok ? status(*cb, gpu) : ": " + cb->error()));
+                    };
+                    std::string awhy;
+                    std::shared_ptr<CompiledStage> fbh = compileStage(kernels::tri_fbh_fs_bc, kernels::tri_fbh_fs_bc_size, &awhy);
+                    std::shared_ptr<CompiledStage> fbv = compileStage(kernels::tri_fbv_fs_bc, kernels::tri_fbv_fs_bc_size, &awhy);
+                    std::shared_ptr<CompiledStage> hvs = compileStage(kernels::tri_hcolor_vs_bc, kernels::tri_hcolor_vs_bc_size, &awhy);
+                    if (fbh != nullptr) {
+                        const Program p{onPhone(kernels::tri_flat_vs_air), fbh->stage, Linkage{}, "tri_fbh"};
+                        Bindings b;
+                        fetchRun(p, b, 0xff40bf80u, "tri_fbh_fs, no sampler bound (as 9u)");
+                        b.samplers = {&smp};
+                        fetchRun(p, b, 0xff40bf80u, "tri_fbh_fs with a sampler (SamplerDesc{}) bound at 0, as TcimBdso has");
+                    }
+                    if (fbv != nullptr && hvs != nullptr) {
+                        auto vp = linkProgram(hvs, fbv, PixelFormat::kRGBA8Unorm, &awhy);
+                        if (vp != nullptr) {
+                            std::printf("probe: listing tri_fbv_fs.ll {\n%s\nprobe: } listing tri_fbv_fs.ll\n", fbv->listing.c_str());
+                            fetchRun(vp->program, Bindings{}, 0xff40bf80u, "tri_fbv_fs, a varying beside the fetch (the coordinate off r0.x)");
+                        } else {
+                            report(false, "fetch apart: link tri_hcolor_vs + tri_fbv_fs: " + awhy);
+                        }
+                    }
+                    if (fbh == nullptr || fbv == nullptr || hvs == nullptr) report(false, "fetch apart: compile: " + awhy);
+                    std::vector<uint8_t> zeros(64 * 64, 0);
+                    mask->replace(0, 0, 64, 64, zeros.data(), 64, &cwhy);
+                    Bindings nb;
+                    nb.buffers = {Binding{}, Binding{uni.get(), 0}, Binding{lod.get(), 0}};
+                    nb.textures = {nullptr, nullptr, nullptr, mask.get()};
+                    fetchRun(caProg->program, nb, 0xffbf8040u, "TcimBdsoA2Xhf_Ialp, mask 00, no sampler bound");
+                }
             }
         }
         // 9v. the formats CoreAnimation asks for next (A8Unorm for every glyph mask: some 350 refusals a boot) and three
