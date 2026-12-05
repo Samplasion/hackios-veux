@@ -232,6 +232,9 @@ Differences that need porting work:
      driver still says the GPU clock is 0 MHz. The log stops near the end because the phone was unplugged from USB during the run (user report).
      User report: the wallpaper renders after a couple of minutes, quite a bit faster than before, not
      usable day to day; About shows `VEUXRN11P5G`.
+   - `cpus=2` (2026-12-05, `bootcpu=7 cpus=2 cpufreq=1 gpu=1 ...`, 300 s, `logs/181632-run.log`): both
+     cores are A78s (`cpufreq: group 1 (2 of our cores) ... 2208 MHz`); returned cleanly. User report:
+     home screen, noticeably faster than one core.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
