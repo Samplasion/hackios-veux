@@ -81,6 +81,12 @@ Differences that need porting work:
    - Mu-Silicium tag `v3.0.9` (`9211f8af`, FD `0x9FD00000`, size `0x200000`, `build_uefi.sh`, needs
      `setuptools<81`): Silicium logo, "Failed to find an operating system", then a reboot loop.
      Mu's UEFI works on veux at that tag; something between it and `e51cd877` breaks it.
+   - `git bisect` between them (9 builds, each on `boot_b`): first bad commit is Mu-Silicium
+     `8c321aab` "Update RamManagerDxe" (2026-05-21); its parent `96615491` boots. It drops QcomPkg's
+     `RamManagerDxe` from veux's `APRIORI.inc` and adds `SiliciumPkg/Drivers/RamManagerDxe` (in
+     `veux.fdf`), which maps every gap in the RAM partitions that the memory map does not list as
+     `EfiConventionalMemory`. Likely cause: a reserved region missing from veux's `MemoryMapLib`
+     becomes usable RAM, and the first allocation there faults.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
