@@ -154,6 +154,11 @@ Differences that need porting work:
      `initialize_screen: b=85200000, w=00000438, h=00000960, r=000010E0`, `pe_arm_map_interrupt_controller:
      failed to find the interrupt-controller`, `pe_arm_init_debug: failed to find cpu-debug-interface`,
      `gic: v3`, `vm_page_bootstrap: 268919 free pages`. veux has a raw `logdump` partition (64 MiB).
+   - `veux_touch=3` (contacts posted to `/dev/hakios-touch`, scaled to 0..65535; 2026-12-05, photo not
+     kept): taps at the four corners and the center, raw then scaled: top-left 863, 363 (6545, 1239);
+     top-right 8306, 343 (63001, 1170); bottom-right 7943, 18971 (60240, 64753); bottom-left 590,
+     18816 (4475, 64224); center 4293, 9193 (32562, about 31370). The 8640 x 19200 range is right, x
+     grows left to right and y top to bottom (no swap, no flip). Each down had its up, same id.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
