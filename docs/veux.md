@@ -74,6 +74,15 @@ Differences that need porting work:
    `fastboot flash boot_b xnu-veux.img`, `fastboot set_active b`, `fastboot reboot`. Back to Android:
    power + volume-down for fastboot, then `fastboot set_active a`, `fastboot reboot`. Slot `a` and
    the bootloader (anti-rollback index 1: never downgrade it) are never written.
+   Results on this phone (2026-12-05, firmware `BOOT.XF.4.2-00248-MANNARLAZ-1.459413.1`, MIUI 14
+   `V816.0.13.0.TKCEUXM` vendor, `board_id=S88006AA1`):
+   - Mu-Silicium `e51cd877` veuxPkg (FD `0x9FC00000`, size `0x300000`), with and without HakiOS's
+     patch: black screen, then Qualcomm crash dump mode (USB `05c6:900e`, `QUSB_BULK`).
+   - Mu-Silicium tag `v3.0.9` (`9211f8af`, FD `0x9FD00000`, size `0x200000`, `build_uefi.sh`, needs
+     `setuptools<81`): Silicium logo, "Failed to find an operating system", then a reboot loop.
+     Mu's UEFI works on veux at that tag; something between it and `e51cd877` breaks it.
+   - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
+     not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
 4. Touch (GT9896) and buttons (PMIC PON).
 5. GPU: malmo's `gpu=1` Adreno 619 freedreno path, CPU rendering as fallback; then Metal (references:
