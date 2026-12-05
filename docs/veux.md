@@ -159,6 +159,11 @@ Differences that need porting work:
      top-right 8306, 343 (63001, 1170); bottom-right 7943, 18971 (60240, 64753); bottom-left 590,
      18816 (4475, 64224); center 4293, 9193 (32562, about 31370). The 8640 x 19200 range is right, x
      grows left to right and y top to bottom (no swap, no flip). Each down had its up, same id.
+   - `buttons=1` (2026-12-05): no change to `hakios.buttons.c`, veux's device tree has malmo's layout:
+     arbiter core `0x1c40000`, cnfg `0x1c0a000`, observer `0x3e00000`, ee 0; power and volume down on
+     the PM6125's power-on block (slave 0, `0x800`; the PMK8350's at `0x1300` is disabled); volume up
+     on PMR735A GPIO1 (slave 4, `0x8800`), pulled up, low when held. All three keys reported pressed
+     and released (user report).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
