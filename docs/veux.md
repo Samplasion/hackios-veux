@@ -212,6 +212,14 @@ Differences that need porting work:
      about 3 to 9 ms on each. GPU sensors 32.4 to 33.6 degrees. The periodic line says "its clock is
      set to 0 MHz" (`core_khz`), though step 17 sets gfx3d to 300 MHz: not explained yet. The run
      returned cleanly after 240 s (`logs/174605-run.log`, not kept in the repo).
+     User report: the lock screen drew, the wallpaper under and around the clock (depth effect); no
+     swipe was possible. The log has no touch at all: after power-up the GT9896 sent a firmware request
+     (header `5d`), which the driver neither served nor acknowledged, and the chip sent nothing more.
+   - GT9896 requests acknowledged (`be126f56`; reset requests also get a reset pulse; configuration
+     requests are not served). Next run (2026-12-05, `gpu=1`, 300 s, `logs/175615-run.log`): 116
+     finger lines; a configuration request mid-run (`5d 48 01 00 00 00 00 c9`, kind `0x1`, flagged bad
+     sum by the report-header rule) acknowledged, touches went on after it; one contact read with a bad
+     sum. backboardd did not wait for a digitizer this time.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
