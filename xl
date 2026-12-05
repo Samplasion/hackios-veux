@@ -145,6 +145,14 @@ enter() {
 		[ "$(state)" = absent ] && { echo "xl: phone not reachable"; return 1; }
 		enter; return ;;
 	esac
+	# veux: the bootloader refuses `fastboot boot`, and the USB loader lives in boot_b. A slot that never reports a
+	# good boot runs out of tries and the bootloader falls back to slot a; set_active b gives it its tries back.
+	if [ "${XL_BOOT_SLOT:-}" != "" ]; then
+		fb set_active "$XL_BOOT_SLOT" >/dev/null && fb reboot >/dev/null || { echo "xl: set_active $XL_BOOT_SLOT failed"; return 1; }
+		sleep 8
+		wait_for loader 60 && { rm -f $PHONE.ran; return 0; }
+		echo "xl: loader did not come up on USB from boot_$XL_BOOT_SLOT (state: $(state))"; return 1
+	fi
 	xnuloader/mkpayload.py -o usb-payload.bin loader.efi=$L --usb >/dev/null || { echo "xl: payload build failed"; return 1; }
 	case "$(firmware)" in
 	u-boot) tools/mkubootimg.py -d "${DEVICE:-redwood}" -l $L -p usb-payload.bin -o xnu-usb.img >/dev/null ;;
@@ -176,7 +184,19 @@ run() { # run <oem command> <label>
 	if [ "$(state)" = loader ] && [ -f $PHONE.ran ]; then
 		echo "xl: a kernel has already run in this session of the loader; restarting it for a fresh one"
 		fb reboot >/dev/null
-		wait_for android 150 || { echo "xl: the phone did not come back (state: $(state)); hold power for 15 s"; return 1; }
+		# A phone whose boot slot holds this loader (veux: boot_b) comes back to the loader, not to Android.
+		sleep 8
+		local i s=
+		for ((i = 0; i < 150; i += 3)); do
+			s=$(state)
+			[ "$s" = android ] || [ "$s" = loader ] && break
+			sleep 3
+		done
+		case "$s" in
+		loader) rm -f $PHONE.ran ;;
+		android) ;;
+		*) echo "xl: the phone did not come back (state: $s); hold power for 15 s"; return 1 ;;
+		esac
 	fi
 	enter || return 1
 	exec 8> $PHONE.run
