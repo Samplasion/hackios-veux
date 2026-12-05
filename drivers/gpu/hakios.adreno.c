@@ -3385,7 +3385,7 @@ hakios_gpu_report(const char *why)
 #define RPM_IPCC_AOP            0u
 
 static struct block rpm_ram = { "rpm_msg_ram", RPM_MSG_RAM_PHYS, RPM_MSG_RAM_SIZE };
-static struct block rpm_ipcc = { "ipcc", 0x00408000, 0x1000 };
+static struct block rpm_ipcc = { "ipcc", 0x00208000, 0x1000 };     /* blair: qcom,ipcc@208000; boot-arg soc_ipcc= */
 
 struct rpm_pipe {
 	uintptr_t tail, head, fifo;
@@ -3449,8 +3449,16 @@ gpu_rail_vote(uint32_t level)
 	uint32_t count;
 	unsigned replies = 0;
 
+	{
+		uint64_t at = 0;
+
+		if (PE_parse_boot_argn("soc_ipcc", &at, sizeof(at)) && at != 0) {
+			rpm_ipcc.phys = at;
+		}
+	}
 	need(&rpm_ram);
 	need(&rpm_ipcc);
+	printf("adreno: rail: rpm_msg_ram at %#x, the doorbell (IPCC) at %#llx\n", RPM_MSG_RAM_PHYS, (uint64_t)rpm_ipcc.phys);
 	toc = rpm_ram.base + RPM_MSG_RAM_SIZE - RPM_TOC_SIZE;
 	count = rd(toc + 4);
 	if (rd(toc) != RPM_TOC_MAGIC || count > 16) {
