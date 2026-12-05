@@ -119,7 +119,16 @@ Differences that need porting work:
      to load /sbin/launchd`; `pid 1 exited -- no exit reason available -- (signal 0, exit 0)`; then
      `panic(cpu 0 ...): initproc failed to start -- no exit reason available -- (signal 0, exit status
      0)`. PID 1 is `hello`, which exits with status 0: the kernel ran it and panics because init
-     returned. Its own output is not on the screen in the photo. veux has a raw `logdump` partition (64 MiB).
+     returned. Its own output is not on the screen in the photo.
+   - Same image with `prebuilt/userland/init` as PID 1 (2026-12-05, read from a photo, not kept):
+     init lists `/dev` (`/dev/md0`, `/dev/rmd0`, `/dev/hakios-touch`, `/dev/hakios-audio` among them),
+     then `[ ok ] devfs is mounted on /dev`, `/dev/zero`, `/dev/null`, `/dev/random`, `wall clock is
+     running`; `== 22 checks, 10 failed ==`, `init: up to 32768 vnodes`, `== init: done ==`, then the
+     kernel message buffer. Which 10 checks failed is above the photo. Also on screen: `No
+     _nvramController`, `initializeVariables failed, ret=0xe00002d8`; kernel buffer:
+     `initialize_screen: b=85200000, w=00000438, h=00000960, r=000010E0`, `pe_arm_map_interrupt_controller:
+     failed to find the interrupt-controller`, `pe_arm_init_debug: failed to find cpu-debug-interface`,
+     `gic: v3`, `vm_page_bootstrap: 268919 free pages`. veux has a raw `logdump` partition (64 MiB).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
