@@ -14,3 +14,4 @@ cpufreq_blair=1
 adreno_zap=a615_zap
 adreno_zap_memory=0x8b61a000
 serial_number=VEUXRN11P5G
+fb_intf=0x5e6b800

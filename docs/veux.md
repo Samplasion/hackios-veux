@@ -257,6 +257,18 @@ Differences that need porting work:
      PLL0 at 780 MHz (L `0x28`, alpha `0xa000`), lock bit set after 1 us (mode `0xd8800004`); gfx3d cfg
      reads `0x103`; step 21 still reads `0x600dc0de`; alive 4 s after, run returned. The clock itself is
      not measured: only the registers are read back.
+   - `gpu_mhz=650` in iOS (2026-12-05, `bootcpu=7 cpus=8 cpufreq=1 gpu=1 veux_touch=3 buttons=1
+     gpu_rail=0x100 gpu_mhz=650`, `logs/192650-run.log.live`): `THE 3D CORE RUNS AT 650 MHz`, both
+     times the GPU is switched on; the driver reports 650 MHz. User report: home screen, about the same
+     speed, widgets load faster, frame rate still drops, the screen tears about a third from the top.
+     Log: the GPU takes about 1 ms of each frame at 300 and at 650 MHz (`hakios-gl`, about 1 ms
+     "waiting for the picture to be drawn" of 14 to 19 ms a frame); the framebuffer driver takes 7 to
+     15 ms a frame on the CPU. The GPU clock is not what limits frames.
+   - Tearing: `MiniIOMobileFramebuffer` writes each frame into the buffer the panel scans; `fb_beam`
+     writes behind the scan line, but needs the DSI interface's registers, known only for sc7280
+     (without `fb_intf=` on another SoC it does nothing; the log has no `fb_beam` line). blair: INTF_1 at DPU `0x6a800`
+     (Linux `dpu_6_9_sm6375.h`), DPU at MDSS `0x5e00000` + `0x1000`: `fb_intf=0x5e6b800` in
+     `devices/veux/soc.args` (malmo's driver note gives `sde-intf-off 0x6b800` from MDSS: same address).
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
