@@ -1972,6 +1972,122 @@ static uint32_t core_khz;               /* the 3D core's speed, as asked of the 
 #define RBBM_SECVID_TRUST_CNTL  GPU_WORD(0xf400)
 #define RBBM_SECVID_TSB_ADDR_MODE_CNTL GPU_WORD(0xf810)
 
+/*
+ * Boot-arg gpu_mhz=N (blair): the 3D core from the GPU's own PLL instead of GPLL0's 300 MHz. Per Linux's
+ * gpucc-sm6375.c (GPL-2.0; values only): gpucc_pll0 is a Lucid PLL at 0x0 of the GPU clock controller
+ * (the Trion register layout), off the 19.2 MHz crystal; gx_gfx3d_clk_src (RCG 0x101c) takes its even
+ * output (source 1) divided by 2, so the PLL runs at twice the core's speed, and its table is 266, 390,
+ * 490, 650, 770, 840 and 900 MHz. The sequence is Linux's clk_trion_pll_configure() then
+ * clk_trion_pll_enable(). Only with the GPU rail voted for that speed (gpu_rail=, answered by RPM
+ * without an error): a clock above its voltage can hang the core or the phone.
+ */
+static uint32_t gpu_rail_voted;         /* the level RPM has taken (gpu_rail=) */
+
+#define PLL0                    0x0000          /* in the GPU clock controller */
+#define PLL_MODE                0x00
+#define PLL_L                   0x04
+#define PLL_CAL_L               0x08
+#define PLL_USER_CTL            0x0c
+#define PLL_USER_CTL_U          0x10
+#define PLL_USER_CTL_U1         0x14
+#define PLL_CONFIG_CTL          0x18
+#define PLL_CONFIG_CTL_U        0x1c
+#define PLL_CONFIG_CTL_U1       0x20
+#define PLL_TEST_CTL            0x24
+#define PLL_TEST_CTL_U          0x28
+#define PLL_TEST_CTL_U1         0x2c
+#define PLL_STATUS              0x30
+#define PLL_OPMODE              0x38
+#define PLL_ALPHA               0x40
+#define PLL_MODE_OUTCTRL        (1u << 0)
+#define PLL_MODE_RESET_N        (1u << 2)
+#define PLL_MODE_UPDATE_BYPASS  (1u << 23)
+#define PLL_MODE_LOCK_DET       (1u << 31)
+
+static uint32_t
+gpu_level_for(uint32_t mhz)
+{
+	static const uint32_t table[][2] = {
+		{ 266, 0x40 }, { 390, 0x80 }, { 490, 0xc0 }, { 650, 0x100 }, { 770, 0x140 }, { 840, 0x180 }, { 900, 0x1a0 },
+	};
+
+	for (unsigned i = 0; i < sizeof(table) / sizeof(table[0]); i++) {
+		if (mhz <= table[i][0]) {
+			return table[i][1];
+		}
+	}
+	return ~0u;
+}
+
+static void
+gpu_pll(uint32_t mhz)
+{
+	uint64_t vco = 2ull * mhz * 1000000ull;
+	uint32_t l = (uint32_t)(vco / 19200000ull), alpha = (uint32_t)((vco % 19200000ull) * 65536ull / 19200000ull);
+	uint32_t level = gpu_level_for(mhz), mode;
+	unsigned us;
+
+	if (level == ~0u || mhz < 100) {
+		printf("adreno: %u: gpu_mhz=%u: not a speed of this GPU's table (266 to 900 MHz)\n", step, mhz);
+		return;
+	}
+	if (gpu_rail_voted < level) {
+		printf("adreno: %u: gpu_mhz=%u needs the rail at level %#x, and RPM has taken %#x: the core stays where it is "
+		    "(gpu_rail=%#x does it)\n", step, mhz, level, gpu_rail_voted, level);
+		return;
+	}
+	mode = get(&gpucc, "pll0 mode", PLL0 + PLL_MODE);
+	get(&gpucc, "pll0 status", PLL0 + PLL_STATUS);
+	get(&gpucc, "pll0 opmode", PLL0 + PLL_OPMODE);
+	if ((mode & (PLL_MODE_OUTCTRL | PLL_MODE_LOCK_DET)) == (PLL_MODE_OUTCTRL | PLL_MODE_LOCK_DET)) {
+		/* the GPU was powered off and on again (gpu=1): the PLL kept running, the 3D clock went back */
+		printf("adreno: %u: pll0 is running and locked already (mode %#x, L %#x): only the 3D clock moves to it\n",
+		    step, mode, rd(gpucc.base + PLL0 + PLL_L));
+		goto switch_source;
+	}
+	announce("configure the GPU's PLL0 (Lucid) for a 3D core at the asked speed: Linux's clk_trion_pll_configure()");
+	printf("adreno: %u: pll0 at %llu MHz: L %#x, alpha %#x; the core gets half, %u MHz\n", step, vco / 1000000ull, l,
+	    alpha, mhz);
+	put(&gpucc, "pll0 L", PLL0 + PLL_L, l);
+	put(&gpucc, "pll0 cal L", PLL0 + PLL_CAL_L, 0x44);
+	put(&gpucc, "pll0 alpha", PLL0 + PLL_ALPHA, alpha);
+	put(&gpucc, "pll0 config", PLL0 + PLL_CONFIG_CTL, 0x20485699);
+	put(&gpucc, "pll0 config u", PLL0 + PLL_CONFIG_CTL_U, 0x00002261);
+	put(&gpucc, "pll0 config u1", PLL0 + PLL_CONFIG_CTL_U1, 0x329a299c);
+	put(&gpucc, "pll0 user", PLL0 + PLL_USER_CTL, 0x00000001);
+	put(&gpucc, "pll0 user u", PLL0 + PLL_USER_CTL_U, 0x00000805);
+	put(&gpucc, "pll0 user u1", PLL0 + PLL_USER_CTL_U1, 0);
+	put(&gpucc, "pll0 test", PLL0 + PLL_TEST_CTL, 0);
+	put(&gpucc, "pll0 test u", PLL0 + PLL_TEST_CTL_U, 0);
+	put(&gpucc, "pll0 test u1", PLL0 + PLL_TEST_CTL_U1, 0);
+	put(&gpucc, "pll0 mode", PLL0 + PLL_MODE, (mode | PLL_MODE_UPDATE_BYPASS) & ~PLL_MODE_OUTCTRL);
+	put(&gpucc, "pll0 opmode: standby", PLL0 + PLL_OPMODE, 0);
+	put(&gpucc, "pll0 mode", PLL0 + PLL_MODE, rd(gpucc.base + PLL0 + PLL_MODE) | PLL_MODE_RESET_N);
+
+	announce("run PLL0 and wait for its lock: Linux's clk_trion_pll_enable()");
+	put(&gpucc, "pll0 opmode: run", PLL0 + PLL_OPMODE, 1);
+	for (us = 0; us < 1500 && !(rd(gpucc.base + PLL0 + PLL_MODE) & PLL_MODE_LOCK_DET); us++) {
+		sleep_us(1);
+	}
+	mode = get(&gpucc, "pll0 mode", PLL0 + PLL_MODE);
+	if (!(mode & PLL_MODE_LOCK_DET)) {
+		printf("adreno: %u: PLL0 DOES NOT LOCK in 1500 us (mode %#x, status %#x): it goes back to standby, the core "
+		    "stays on GPLL0\n", step, mode, rd(gpucc.base + PLL0 + PLL_STATUS));
+		put(&gpucc, "pll0 opmode: standby", PLL0 + PLL_OPMODE, 0);
+		return;
+	}
+	printf("adreno: %u: PLL0 locked after %u us (status %#x)\n", step, us, rd(gpucc.base + PLL0 + PLL_STATUS));
+	put(&gpucc, "pll0 user: outputs", PLL0 + PLL_USER_CTL, rd(gpucc.base + PLL0 + PLL_USER_CTL) | 0x7);
+	put(&gpucc, "pll0 mode: output", PLL0 + PLL_MODE, rd(gpucc.base + PLL0 + PLL_MODE) | PLL_MODE_OUTCTRL);
+
+switch_source:
+	announce("move gx_gfx3d_clk_src to PLL0's even output, divided by 2 (source 1, divider field 3)");
+	if (clock_source("gx_gfx3d_clk_src", 0x101c, 1u << 8 | 3)) {
+		core_khz = mhz * 1000;
+		printf("adreno: %u: THE 3D CORE RUNS AT %u MHz from its own PLL\n", step, mhz);
+	}
+}
+
 static bool
 step_core_power(void)
 {
@@ -2003,6 +2119,13 @@ step_core_power(void)
 		}
 		printf("adreno: %u: gx_gfx3d_clk_src %#x -> %#x (300 MHz from GPLL0 when it was the crystal)\n", step, was,
 		    get(&gpucc, "gx_gfx3d_clk_src", 0x1020));
+	}
+	{
+		uint32_t mhz = 0;
+
+		if (PE_parse_boot_argn("gpu_mhz", &mhz, sizeof(mhz)) && mhz != 0) {
+			gpu_pll(mhz);
+		}
 	}
 	clock_on(&gpucc, "gx_gfx3d", 0x1054, false);
 	clock_on(&gpucc, "cx_gfx3d", 0x10a4, false);
@@ -3448,6 +3571,7 @@ gpu_rail_vote(uint32_t level)
 	uintptr_t toc;
 	uint32_t count;
 	unsigned replies = 0;
+	bool rail_refused = false;
 
 	{
 		uint64_t at = 0;
@@ -3541,13 +3665,19 @@ gpu_rail_vote(uint32_t level)
 				settle();
 			}
 			replies++;
+			for (unsigned w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+				rail_refused |= words[w] == 0x00727265u;        /* "err": RPM says why it refuses */
+			}
 			printf("adreno: rail: from RPM, command %u, %u bytes: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
 			    hdr[0], skip, words[2], words[3], words[4], words[5], words[6], words[7], words[8], words[9], words[10],
 			    words[11]);
 		}
 		sleep_ms(1);
 	}
-	printf("adreno: rail: %u answers from RPM\n", replies);
+	printf("adreno: rail: %u answers from RPM%s\n", replies, rail_refused ? ", one with an error: not counted" : "");
+	if (replies > 0 && !rail_refused) {
+		gpu_rail_voted = level;
+	}
 }
 
 /* ---- all of it together ---------------------------------------------------------------------------- */

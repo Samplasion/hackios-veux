@@ -242,7 +242,7 @@ Differences that need porting work:
    - GPU clock: blair votes rails through RPM (`qcom,rpm-smd`), not RPMh, hence no `gfx.lvl` in step 1.
      The GPU rail is `pm6125_s8_level` (resource `rwgx`). Table (speed bin 0): 266 MHz at level
      `0x40`, 390 `0x80`, 490 `0xc0`, 650 `0x100`, 770 `0x140`, 840 `0x180`, 900 `0x1a0`. Step 17 runs
-     gfx3d at 300 MHz from GPLL0; the GPU PLL reads 0 (off). `core_khz` is only set through a GMU, so
+     gfx3d at 300 MHz from GPLL0; the GPU PLL reads 0 (off) until `gpu_mhz` is given. `core_khz` is only set through a GMU, so
      the driver reports 0 MHz. Raising the clock needs an `rwgx` vote over RPM's `rpm_requests` channel
      (malmo's `hakios.mpss.c` opens it), then the GPU PLL.
    - `gpu_rail=LEVEL` (`hakios.adreno.c`): an RPM-SMD request on the channel the boot loader left open
@@ -250,6 +250,13 @@ Differences that need porting work:
      `0x408000` and the phone hung with no log; fixed (`9ec749a7`). Then (2026-12-05, `adreno=1
      gpu_rail=0x100`, `logs/191643-run.log`): RPM answers `req` with only `msg#` = our id
      `0x47580001` and no `err` key: it takes level `0x100` on `rwgx` 0 with key `vlvl`. Run returned.
+   - `gpu_mhz=N` (`hakios.adreno.c`, step 17): gpucc PLL0 (Lucid, Trion register layout, values from
+     Linux `gpucc-sm6375.c`) at 2 x N, then `gx_gfx3d_clk_src` to PLL0's even output / 2 (cfg `0x103`).
+     Refused unless `gpu_rail` got an RPM answer without `err` at the level the table needs for N.
+     First run (2026-12-05, `bootcpu=7 adreno=21 gpu_rail=0x100 gpu_mhz=390`, `logs/192256-run.log`):
+     PLL0 at 780 MHz (L `0x28`, alpha `0xa000`), lock bit set after 1 us (mode `0xd8800004`); gfx3d cfg
+     reads `0x103`; step 21 still reads `0x600dc0de`; alive 4 s after, run returned. The clock itself is
+     not measured: only the registers are read back.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
