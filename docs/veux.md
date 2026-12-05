@@ -245,6 +245,13 @@ Differences that need porting work:
      gfx3d at 300 MHz from GPLL0; the GPU PLL reads 0 (off). `core_khz` is only set through a GMU, so
      the driver reports 0 MHz. Raising the clock needs an `rwgx` vote over RPM's `rpm_requests` channel
      (malmo's `hakios.mpss.c` opens it), then the GPU PLL.
+   - `gpu_rail=LEVEL` (`hakios.adreno.c`): an RPM-SMD request on the channel the boot loader left open
+     (`rpm_msg_ram` `0x45f0000`, doorbell IPCC `0x208000`). First try rang redwood's IPCC address
+     `0x408000` and the phone hung with no log; fixed (`9ec749a7`). Then (2026-12-05, `adreno=1
+     gpu_rail=0x100`, `logs/191643-run.log`): RPM answers `req` with only `msg#` = our id
+     `0x47580001` and no `err` key: it takes level `0x100` on `rwgx` 0 with key `vlvl`. Run returned.
+   - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
+     twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
