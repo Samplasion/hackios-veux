@@ -112,7 +112,10 @@ Differences that need porting work:
      `xnuloader/mkpayload.py`: `loader.efi` (built from source, placeholder identity, no `logdump`
      write), `prebuilt/hakios-kernel`, ramdisk `prebuilt/userland/hello`, command line `-v` plus the
      `soc.args` above; `mkxnuimg.py --device veux -p`. On `boot_b`: kernel log text on the screen
-     (seen by the user; no photo or log kept yet). veux has a raw `logdump` partition (64 MiB).
+     (seen by the user; no photo or log kept yet). It ends in a kernel panic right after a line
+     about failing to launch launchd (user's reading; exact text not kept). The prebuilt kernel's
+     strings hold `load_init_program: attempting to load /sbin/launchd` and `Process 1 exec of
+     launchd.release failed, errno %d`. veux has a raw `logdump` partition (64 MiB).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
