@@ -69,6 +69,18 @@ def main():
     open(mac, 'wb').write(air64_slice(MAC_QC))
     lib = merge_metallib.read(mac)
     lib['funcs'] = [variants[n][0] if (n := dict(f['tags'])[b'NAME']) in variants else f for f in lib['funcs']]
+    # CA_QC_FILL=FILE: functions the library above lacks, taken from FILE (another CoreAnimation's library). The iOS
+    # simulator's has luma_boost but not path_blit_vert, which the window server asserts on; the Mac's the other way
+    fill = os.environ.get('CA_QC_FILL')
+    if fill:
+        other = os.path.join(out, '.fill.metallib')
+        open(other, 'wb').write(air64_slice(fill))
+        have = {dict(f['tags'])[b'NAME'] for f in lib['funcs']}
+        extra = [f for f in merge_metallib.read(other)['funcs'] if dict(f['tags'])[b'NAME'] not in have]
+        lib['funcs'] += extra
+        os.remove(other)
+        print('%s: %d functions added: %s' % (fill, len(extra), ' '.join(sorted(dict(f['tags'])[b'NAME'].decode()
+                                                                             for f in extra))))
     lib['head'] = next(iter(variants.values()))[1]
     merge_metallib.write([lib], os.path.join(out, 'QuartzCore-default.metallib'))
     os.remove(tmp)
