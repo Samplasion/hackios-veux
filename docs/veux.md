@@ -177,6 +177,10 @@ Differences that need porting work:
    - GPU firmware: the device tree names the zap shader `a615_zap` (not malmo's `gen6_3_25_0_zap`),
      GPU `qcom,adreno-gpu-a619-holi`, chipid `0x06010901`; kgsl says `Adreno619v2`. Android's `shell`
      user cannot list or read `/vendor/firmware` or `/vendor/firmware_mnt`: the files need root to pull.
+   - Mesa (`tools/mk-mesa.sh`, 25.0.7, softpipe + freedreno) built on macOS into
+     `xnu-deps/build/mesa/out/libOSMesa.8.dylib` (14.8 MB). Needs Homebrew `bison` (3.8.2; macOS's
+     2.3 fails on `%code` in `ir3_parser.y`), `flex`, `meson`, `ninja` and `llvm` (for `llvm-ar`) on
+     PATH. theos and the iPhoneOS 16.5 SDK are `xnu-deps/theos-mac` (made by `xnu-deps/setup.sh`).
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
