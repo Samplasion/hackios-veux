@@ -387,6 +387,39 @@ ack(void)
 }
 
 /* one report: 1 read and acknowledged, 0 nothing new, -1 bad */
+/*
+ * A request of the chip's firmware (bit 0x40 of the event header without 0x80), its kind in byte 2.
+ * Left unanswered the chip waits for it and sends no more touches (2026-12-05: a whole run without
+ * one). So it is acknowledged like a report, and a reset request is met with a reset pulse. A
+ * request for its configuration is acknowledged and not served: no configuration is sent to the
+ * chip, which keeps the one in its own flash. The kinds, 0x01 configuration and 0x03 reset, are
+ * from Linux's goodix_berlin driver family; others are acknowledged and logged.
+ */
+static unsigned requests;
+static bool look(const char *when);
+
+static int
+request(const uint8_t *head)
+{
+	unsigned kind = head[2];
+
+	if (requests++ < 10) {
+		say("gt9896: the firmware asks for something: header %02x %02x %02x %02x %02x %02x %02x %02x (kind %#x, %s)%s\n",
+		    head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7], kind,
+		    kind == 0x01 ? "its configuration: acknowledged, not served" : kind == 0x03 ? "a reset: acknowledged, reset" :
+		    "unknown: acknowledged", sum_good(head, 8) ? "" : " (bad sum)");
+	}
+	ack();
+	if (kind == 0x03) {
+		drive(PIN_RESET, false);
+		wait_ms(10);
+		drive(PIN_RESET, true);
+		wait_ms(150);
+		look("after the reset it asked for");
+	}
+	return 0;
+}
+
 static int
 one_report(void)
 {
@@ -398,8 +431,7 @@ one_report(void)
 	}
 	if (!(head[0] & 0x80)) {
 		if (head[0] & 0x40) {
-			say("gt9896: the firmware asks for something (header %02x): not served, not acknowledged\n", head[0]);
-			return -1;
+			return request(head);
 		}
 		return 0;
 	}
