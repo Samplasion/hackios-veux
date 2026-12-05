@@ -269,6 +269,14 @@ Differences that need porting work:
      (without `fb_intf=` on another SoC it does nothing; the log has no `fb_beam` line). blair: INTF_1 at DPU `0x6a800`
      (Linux `dpu_6_9_sm6375.h`), DPU at MDSS `0x5e00000` + `0x1000`: `fb_intf=0x5e6b800` in
      `devices/veux/soc.args` (malmo's driver note gives `sde-intf-off 0x6b800` from MDSS: same address).
+     Run (2026-12-05, same arguments plus `fb_intf`, `logs/193332-run.log`): `fb_beam` is on (its
+     per-share lines `shares of the rows, us each/torn/close` appear; the run without `fb_intf` has none).
+     Shares that missed the scan ("torn"): 41 to 85 of each 5 s at first, 2 to 25 later; a share takes 3
+     to 9 ms. 19.8 frames a second over the run, 12.2 ms each in the driver. Returned cleanly.
+   - Metal: `hakios-metal` built `CHIP=0x06010901 MESA=1` (A619 values from Mesa's `GPUId(619)` entry,
+     `c32abdf4`); window server library from `tools/ca-metallib.py` (kept outside the repo);
+     image `GL=1 REST=1 SYSTEM=1 METAL_PLUGIN=ca`. Apple's ld wanted the weak metal2vulkan symbols named
+     (`-Wl,-U`, `userland/build.sh`).
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does

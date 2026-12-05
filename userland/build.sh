@@ -299,9 +299,14 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 			# also wants QuartzCore's default.metallib (tools/ca-metallib.py, EXTRA_SHARE=, boot-arg ca_metallib=)
 			echo "build.sh: HakiosMetal for CoreAnimation (src/HakiosMetalCA.m)"
 			# M2V=1: with UniXNU's Metal on Vulkan inside, the device boot-arg metal_m2v=1 gives the window server
+			# without it, its entry points are weak imports the plug-in checks for NULL: Apple's ld still wants them
+			# named as allowed to be missing (-U), where the cctools ld of a Linux build let them through
 			M2V_OBJS=
+			for s in open first_problem status formats variant_hook; do
+				M2V_OBJS="$M2V_OBJS -Wl,-U,_native_bridge_metal_$s"
+			done
 			if [ -n "${M2V:-}" ] && [ -f ../xnu-deps/build/m2v/out/frontend.o ]; then
-				M2V_OBJS="../xnu-deps/build/m2v/out/frontend.o ../xnu-deps/build/m2v/out/libadreno_metal_bridge.a -framework CoreFoundation -lc++ -Wl,-dead_strip"
+				M2V_OBJS="$M2V_OBJS ../xnu-deps/build/m2v/out/frontend.o ../xnu-deps/build/m2v/out/libadreno_metal_bridge.a -framework CoreFoundation -lc++ -Wl,-dead_strip"
 				echo "build.sh: with UniXNU's Metal on Vulkan (metal_m2v=1)"
 			fi
 			$DYN -bundle -framework Foundation -framework IOKit -framework IOSurface -framework Metal -lobjc \
