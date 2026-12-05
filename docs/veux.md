@@ -220,6 +220,10 @@ Differences that need porting work:
      finger lines; a configuration request mid-run (`5d 48 01 00 00 00 00 c9`, kind `0x1`, flagged bad
      sum by the report-header rule) acknowledged, touches went on after it; one contact read with a bad
      sum. backboardd did not wait for a digitizer this time.
+     User report: the swipe up worked (touch reaches iOS); the wallpaper did not render this time; the
+     `-v` console keeps drawing over the system; faster than the first run, still slow. The About screen
+     showed the loader's default serial `MALMOMOTOG85`: `devices/veux/soc.args` now passes
+     `serial_number=VEUXRN11P5G`.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
