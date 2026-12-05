@@ -277,6 +277,20 @@ Differences that need porting work:
      `c32abdf4`); window server library from `tools/ca-metallib.py` (kept outside the repo);
      image `GL=1 REST=1 SYSTEM=1 METAL_PLUGIN=ca`. Apple's ld wanted the weak metal2vulkan symbols named
      (`-Wl,-U`, `userland/build.sh`).
+   - Metal runs (2026-12-05, `bootcpu=7 cpus=8 cpufreq=1 gpu=1 veux_touch=3 buttons=1 gpu_rail=0x100 gpu_mhz=650
+     metal=1 metal_fps=1 ca_metallib=...`):
+     - `logs/194114-run.log`, this Mac's (macOS 27) QuartzCore library: it has no `luma_boost_lph`; the stand-in
+       `inplace_copy_lph` stores an image from a draw, refused; backboardd aborted 19 times (boot logo, user).
+     - `logs/195057-run.log`, the iOS 27.2 simulator's QuartzCore library (`luma_boost_lph` in it): the plug-in
+       named `/redwood/share/ca-share/...` itself; `library not found` (fixed: `ca_metallib=`, `50a0625d`).
+     - `logs/195805-run.log`: the simulator's library lacks `path_blit_vert_lph`; 22 `path_*` functions added from
+       the Mac's (`CA_QC_FILL`, `07a43b4c`), 250 functions.
+     - `logs/200531-run.log`: home screen drawn through Metal (user photo): black boxes behind icon labels and widget
+       titles, widgets cut as octagons, black bands under them; then a respring: `PBGRAXm_TcimBvcmA2Xhf_Icir`, not
+       precompiled, got the nearest fragment variant and its own label's vertex variant, which does not write VAR1
+       (fixed: the substitute's vertex partner, `b2a6afed`).
+     - `logs/201214-run.log`: no backboardd exit, no refused pipeline over 300 s; home screen reached
+       (`didFinishFirstBoot`); 0 touch lines in the log. Drawing faults not yet looked at.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
