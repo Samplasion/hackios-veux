@@ -14,6 +14,11 @@ driver GOODIX
 	help    the touch screen: a Goodix GT9916 ("Berlin-D") or a FocalTech FT3680 on SPI (touchscreen=1). The bus,
 	help    pins and supplies are the POCO X5 Pro's; another phone with one of these controllers changes those
 
+driver GT9896
+	file    bsd/dev/hakios.gt9896.c
+	help    the touch screen of the Redmi Note 11 Pro 5G (veux): a Goodix GT9896 on I2C, serial engine 8
+	help    (veux_touch=1: a look, reading only)
+
 driver BUTTONS
 	file    bsd/dev/hakios.buttons.c
 	help    the power and volume keys, read from the PMIC through the SPMI arbiter (buttons=1)
