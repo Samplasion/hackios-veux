@@ -342,6 +342,22 @@ Differences that need porting work:
        default). The kernel's `GMEM_BASE` parameter still answers 0; nothing reads it.
      - Next (user photo, Control Center): the connectivity toggles' round backgrounds are missing, the brightness
        slider's icon is a square, and the media controls' previous and next buttons are rectangles.
+       - CoreAnimation makes its functions with `-newFunctionWithDescriptor:error:` (hooked now, with
+         `newFunctionWithName:constantValues:pipelineLibrary:error:`), so `ca_generic=` twins got made at last
+         (`logs/233203-run.log`, `logs/234132-run.log`): the toggles' circles came back but flickered on a move, the
+         previous and next buttons went away, part of the wallpaper turned red and a swipe took up to 5 s (user,
+         photos). One `fixed_frag_lph_cph` object serves every pipeline default.pipelinelib lacks, so all 13 twins
+         had the same 58 values: `fc_has_noise_scale` set, 284 draws refused (`no buffer bound at index 5`), and
+         backboardd aborted once (`Metal failed to build render pipeline`, a twin vertex stage without VAR1). Each
+         twin took 0.3 to 1.35 s to compile on the render thread. iOS 16.4's library has 58 constants, 16.5's
+         pipelines.desc names 53 (`fc_base_color` added, the six `fc_has_image_*` gone). `ca_generic=` is left out.
+       - Neon's report on `logs/231808-run.log`: `TvdkA2Xhf_Isrc` (vibrantDark; default.pipelinelib has no `Tvdk`)
+         had no stand-in and got the window server's module, a pass-through of the vertex colour: a solid quad over
+         the glyph's bounds (the square, the rectangles). `TcimBdsoA2Xhf_Icir` got `_Ialp`, which samples texture 3
+         that CoreAnimation does not bind for an analytic circle: no circle. `hm_ca_nearest` now never swaps an
+         analytic input (`Icir`, `Isqr`, `Isup`) for a sampled one, may leave the blend out (`TcimA2Xhf_Icir`), and
+         lets `Tvdk`/`Tvlt` and `Timg`/`Tcim` stand in for each other (the tint lost, the shape kept). Built, not
+         run yet.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does

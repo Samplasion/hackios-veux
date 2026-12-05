@@ -1565,8 +1565,28 @@ hm_ca_nearest(NSString *frag)
 		BOOL same = h != nil;
 		NSInteger cost = 0;
 
-		for (NSUInteger i = 1; same && i <= 6; i++) {
+		for (NSUInteger i = 3; same && i <= 6; i++) {
 			same = [part(w, i, want) isEqualToString:part(h, i, have)];
+		}
+		/*
+		 * What is sampled: the same, or (Neon's report, 5 December) a vibrant filter (Tvdk vibrantDark, Tvlt
+		 * vibrantLight; default.pipelinelib has none) drawn as a plain coloured image (Tcim) or image (Timg), and Timg
+		 * and Tcim for each other: the glyph keeps its shape and loses only the filter's tint, where the window
+		 * server's own module drew a solid quad over the glyph's bounds (the square brightness icon, the rectangular
+		 * prev/next buttons, logs/231808-run.log)
+		 */
+		NSString *wantT = part(w, 1, want), *haveT = part(h, 1, have);
+		BOOL plain = [haveT isEqualToString:@"Tcim"] || [haveT isEqualToString:@"Timg"];
+
+		if (![wantT isEqualToString:haveT]) {
+			same = same && plain && ([wantT isEqualToString:@"Tvdk"] || [wantT isEqualToString:@"Tvlt"] ||
+						 [wantT isEqualToString:@"Tcim"] || [wantT isEqualToString:@"Timg"]);
+			cost += 80 + ([haveT isEqualToString:@"Tcim"] ? 0 : 5);
+		}
+		/* the blend: the same, or left out (TcimBdsoA2Xhf_Icir as TcimA2Xhf_Icir: the circle drawn, its darkening lost) */
+		if (![part(w, 2, want) isEqualToString:part(h, 2, have)]) {
+			same = same && [part(h, 2, have) length] == 0;
+			cost += 60;
 		}
 		if (!same) {
 			continue;
@@ -1577,9 +1597,27 @@ hm_ca_nearest(NSString *frag)
 		if ([wantIn count] != [haveIn count]) {
 			continue;
 		}
-		for (NSUInteger i = 0; i < [wantIn count]; i++) {
+		for (NSUInteger i = 0; same && i < [wantIn count]; i++) {
+			/*
+			 * An analytic shape (Icir, Isqr, Isup: computed from the texture coordinates, no texture bound) is never
+			 * given for a sampled input or the other way round: TcimBdsoA2Xhf_Ialp for _Icir sampled texture 3, which
+			 * CoreAnimation had not bound, and the toggles' circles were not drawn (Neon's report, logs/231808-run.log)
+			 */
+			NSString *(^kind)(NSString *) = ^NSString *(NSString *in) {
+				return [in length] >= 4 ? [in substringWithRange:NSMakeRange(1, 3)] : in;
+			};
+			BOOL (^analytic)(NSString *) = ^BOOL(NSString *in) {
+				return [@[@"cir", @"sqr", @"sup"] containsObject:kind(in)];
+			};
+
+			if (![kind(wantIn[i]) isEqualToString:kind(haveIn[i])] && (analytic(wantIn[i]) || analytic(haveIn[i]))) {
+				same = NO;
+			}
 			/* (an input that does more than was asked for last: IsrcN3Oc3mtc4 is a colour matrix, not a plain sample) */
 			cost += [wantIn[i] isEqualToString:haveIn[i]] ? 0 : 100 + labs((long)[haveIn[i] length] - (long)[wantIn[i] length]);
+		}
+		if (!same) {
+			continue;
 		}
 		for (NSUInteger i = 0; i < [wantFlags length]; i++) {
 			cost += [haveFlags rangeOfString:[wantFlags substringWithRange:NSMakeRange(i, 1)]].location == NSNotFound ? 3 : 0;
@@ -1638,7 +1676,10 @@ hm_ca_metallib(void)
  * refused and CoreAnimation aborted (logs/211738-run.log). So each fixed_* function CoreAnimation specialises
  * (-newFunctionWithName:constantValues:error:, hm_fn_constants) gets a twin from this library specialised with the same
  * values, kept on it (hm_ca_twin); a pipeline default.pipelinelib has no variant for compiles the twins (hm_ca_missing).
- * nil when the boot-arg is not given or the library did not open.
+ * nil when the boot-arg is not given or the library did not open. Not usable as it stands (logs/234132-run.log):
+ * CoreAnimation gives one fixed_frag_lph_cph object to every pipeline it lacks, so each twin carries the first values
+ * (fc_has_noise_scale set: 284 draws refused for an unbound buffer 5, backboardd aborted on a pipeline whose twin vertex
+ * stage did not write VAR1), and each twin took 0.3 to 1.35 s to compile on the render thread.
  */
 static id
 hm_ca_generic_library(id<MTLDevice> device)
@@ -2064,6 +2105,75 @@ hm_fn_constants(id self, SEL sel, NSString *name, MTLFunctionConstantValues *val
 	return f;
 }
 
+/*
+ * CoreAnimation makes its functions with -newFunctionWithName:constantValues:pipelineLibrary:error: (10 calls in the
+ * shared cache) or a function descriptor, never the selector above, so hm_fn_constants made no twin
+ * (logs/212716-run.log). Both get the same twin here: the general uber shader of ca_generic= specialised with
+ * CoreAnimation's own values, for the pipelines default.pipelinelib has no variant for.
+ */
+static id (*hm_orig_fn_plib)(id, SEL, NSString *, MTLFunctionConstantValues *, id, NSError **);
+static id (*hm_orig_fn_desc)(id, SEL, MTLFunctionDescriptor *, NSError **);
+
+static void
+hm_ca_make_twin(id f, NSString *name, MTLFunctionConstantValues *values, const char *how)
+{
+	static unsigned told;
+	id lib;
+
+	static unsigned calls;
+
+	if (f != nil && [name hasPrefix:@"fixed_"] && calls++ < 40) {
+		hm_print("ca_generic: %s %p from %s, values %p, twin %s\n", [name UTF8String], f, how, values,
+			 hm_ca_twin(f) != nil ? "already made" : "none yet");
+	}
+	if (f == nil || name == nil || values == nil || ![name hasPrefix:@"fixed_"] || hm_ca_twin(f) != nil ||
+	    hm_orig_fn_constants == NULL || (lib = hm_ca_generic_library([f device])) == nil) {
+		return;
+	}
+	NSError *e = nil;
+	id twin = hm_orig_fn_constants(lib, @selector(newFunctionWithName:constantValues:error:), name, values, &e);
+
+	if (twin != nil) {
+		objc_setAssociatedObject(f, &hm_ca_twin_key, twin, OBJC_ASSOCIATION_RETAIN);
+		[twin release];
+	}
+	if (told == 0) {
+		/* how CoreAnimation filled its values: by name or by index (the two libraries' indices need not agree) */
+		unsigned n = 0;
+		Ivar *ivars = class_copyIvarList([values class], &n);
+
+		for (unsigned i = 0; i < n; i++) {
+			id v = ivar_getTypeEncoding(ivars[i])[0] == '@' ? object_getIvar(values, ivars[i]) : nil;
+
+			hm_print("ca_generic: %s.%s = %s\n", class_getName([values class]), ivar_getName(ivars[i]),
+				 v != nil ? [[[v description] substringToIndex:MIN((NSUInteger)600, [[v description] length])] UTF8String] : "(not an object)");
+		}
+		free(ivars);
+	}
+	if (told++ < 8) {
+		hm_print("ca_generic: %s specialised by CoreAnimation (%s); its general twin %s%s\n", [name UTF8String], how,
+			 twin != nil ? "made" : "not made: ", twin != nil ? "" : [[e description] UTF8String]);
+	}
+}
+
+static id
+hm_fn_plib(id self, SEL sel, NSString *name, MTLFunctionConstantValues *values, id plib, NSError **error)
+{
+	id f = hm_orig_fn_plib(self, sel, name, values, plib, error);
+
+	if (self != hm_ca_generic_library([f device])) hm_ca_make_twin(f, name, values, "pipelineLibrary:");
+	return f;
+}
+
+static id
+hm_fn_desc(id self, SEL sel, MTLFunctionDescriptor *d, NSError **error)
+{
+	id f = hm_orig_fn_desc(self, sel, d, error);
+
+	if (self != hm_ca_generic_library([f device])) hm_ca_make_twin(f, [d name], [d constantValues], "descriptor");
+	return f;
+}
+
 static void
 hm_library_stand_ins(void)
 {
@@ -2077,6 +2187,15 @@ hm_library_stand_ins(void)
 		if (a != NULL) hm_orig_fn_name = (id (*)(id, SEL, NSString *))method_setImplementation(a, (IMP)hm_fn_name);
 		if (b != NULL) hm_orig_fn_constants = (id (*)(id, SEL, NSString *, MTLFunctionConstantValues *, NSError **))
 			method_setImplementation(b, (IMP)hm_fn_constants);
+		Method c = library ? class_getInstanceMethod(library, sel_getUid("newFunctionWithName:constantValues:pipelineLibrary:error:")) : NULL;
+		Method d = library ? class_getInstanceMethod(library, @selector(newFunctionWithDescriptor:error:)) : NULL;
+
+		if (c != NULL) hm_orig_fn_plib = (id (*)(id, SEL, NSString *, MTLFunctionConstantValues *, id, NSError **))
+			method_setImplementation(c, (IMP)hm_fn_plib);
+		if (d != NULL) hm_orig_fn_desc = (id (*)(id, SEL, MTLFunctionDescriptor *, NSError **))
+			method_setImplementation(d, (IMP)hm_fn_desc);
+		hm_print("library hooks: constants %s, pipelineLibrary %s, descriptor %s\n", b ? "yes" : "no", c ? "yes" : "no",
+			 d ? "yes" : "no");
 	});
 }
 
@@ -3337,9 +3456,34 @@ hm_describe_function(id f)
 		hakios_metal_constant vsConstants[64], fsConstants[64];
 		unsigned vsCount = hm_function_constants(vs, vsConstants, 64), fsCount = hm_function_constants(fs, fsConstants, 64);
 
+		double t0 = hm_now();
+
 		program = hakios_metal_program_new_bitcode_constants([vsAir bytes], [vsAir length], vsConstants, vsCount, fsAir != nil ? [fsAir bytes] : NULL,
 								     fsAir != nil ? [fsAir length] : 0,
 								     fsConstants, fsCount, format);
+		if (vs == hm_ca_twin([descriptor vertexFunction])) {
+			/* the general twins' compile time and the fragment values they were given, by ca_generic's indices */
+			char list[1024];
+			size_t at = 0;
+
+			for (unsigned i = 0; i < fsCount && at < sizeof(list) - 24; i++) {
+				at += (size_t)snprintf(list + at, sizeof(list) - at, " %u=%llx", fsConstants[i].index,
+						       (unsigned long long)fsConstants[i].bits);
+			}
+			hm_print("ca_generic: %s %s in %.0f ms; fs constants (%u):%s\n", [[descriptor label] UTF8String],
+				 program != NULL ? "compiled" : "not compiled", (hm_now() - t0) * 1e3, fsCount, list);
+			/* CoreAnimation's own function: its object and its values, by its library's indices */
+			hakios_metal_constant own[64];
+			id ofs = [descriptor fragmentFunction];
+			unsigned on = hm_function_constants(ofs, own, 64);
+
+			at = 0;
+			for (unsigned i = 0; i < on && at < sizeof(list) - 24; i++) {
+				at += (size_t)snprintf(list + at, sizeof(list) - at, " %u=%llx", own[i].index, (unsigned long long)own[i].bits);
+			}
+			hm_print("ca_generic: %s fs %p vs %p (%s), own constants (%u):%s\n", [[descriptor label] UTF8String], ofs,
+				 [descriptor vertexFunction], class_getName([ofs class]), on, list);
+		}
 		if (program != NULL) {
 			hm_dump_function("vs", vs, "metal_dump=fn", vsConstants, vsCount);
 			if (fs != nil) hm_dump_function("fs", fs, "metal_dump=fn", fsConstants, fsCount);
