@@ -1,0 +1,6 @@
+# Commands run by the launchd job com.hakios.demo (see com.hakios.demo.plist).
+# hakios-metal's probe without its compute stages (--no-compute): its draws, framebuffer fetch (9u) among them, on a
+# chip whose first dispatch hangs the GPU for good (veux, A619, logs/214607-run.log):
+#   EXTRA="$PWD/hakios-metal/out/ios/hakios-metal-probe" GL=1 REST=1 RC_JOBS=rc.jobs.metalprobe.draws userland/build.sh
+/redwood/bin/rwtouch wait 30 swipe 0.5 0.985 0.5 0.3 200 wait 30
+/redwood/bin/hakios-metal-probe --no-compute

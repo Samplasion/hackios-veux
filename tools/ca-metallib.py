@@ -68,7 +68,13 @@ def main():
     mac = os.path.join(out, '.air64.metallib')
     open(mac, 'wb').write(air64_slice(MAC_QC))
     lib = merge_metallib.read(mac)
-    lib['funcs'] = [variants[n][0] if (n := dict(f['tags'])[b'NAME']) in variants else f for f in lib['funcs']]
+    # CA_QC_GENERIC=1: the library's own uber shaders are kept, for boot-arg ca_generic= (the plug-in's second library,
+    # never ca_metallib=: default.pipelinelib's pipelines look their specialised functions up in the window server's).
+    # Right when it is the same CoreAnimation generation as the image's (an iOS 16.4 simulator runtime's, out of Xcode
+    # 14.3.1): they read their configuration from the buffer CoreAnimation fills for each draw, so they draw every
+    # variant, the ones default.pipelinelib lacks included
+    if not os.environ.get('CA_QC_GENERIC'):
+        lib['funcs'] = [variants[n][0] if (n := dict(f['tags'])[b'NAME']) in variants else f for f in lib['funcs']]
     # CA_QC_FILL=FILE: functions the library above lacks, taken from FILE (another CoreAnimation's library). The iOS
     # simulator's has luma_boost but not path_blit_vert, which the window server asserts on; the Mac's the other way
     fill = os.environ.get('CA_QC_FILL')
@@ -85,8 +91,9 @@ def main():
     merge_metallib.write([lib], os.path.join(out, 'QuartzCore-default.metallib'))
     os.remove(tmp)
     os.remove(mac)
-    print('%s: %d functions, %d of them this image\'s uber shaders' %
-          (os.path.join(out, 'QuartzCore-default.metallib'), len(lib['funcs']), len(variants)))
+    print('%s: %d functions, %s' % (os.path.join(out, 'QuartzCore-default.metallib'), len(lib['funcs']),
+                                    'its own uber shaders kept' if os.environ.get('CA_QC_GENERIC') else
+                                    '%d of them this image\'s uber shaders' % len(variants)))
 
 
 if __name__ == '__main__':

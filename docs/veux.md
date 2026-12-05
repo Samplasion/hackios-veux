@@ -291,6 +291,35 @@ Differences that need porting work:
        (fixed: the substitute's vertex partner, `b2a6afed`).
      - `logs/201214-run.log`: no backboardd exit, no refused pipeline over 300 s; home screen reached
        (`didFinishFirstBoot`); 0 touch lines in the log. Drawing faults not yet looked at.
+     - `logs/202319-run.log` (600 s): touch works, not smooth, the black boxes and octagon corners still there, tearing
+       (user).
+     - `logs/204013-run.log`, with `fb_threads=6 fb_hz=60 gpu_recover=1 anim_max=1 wallpaper_freeze=1 metal_defer=1
+       fbscale=2`: worse (user): more tearing, a "VHS" look, no wallpaper (`wallpaper_freeze: no picture kept for this
+       screen (375x812 at 2)`), corners flickering. Those arguments are not used together again.
+     - `logs/204748-run.log` (240 s, `metal.args` alone): tearing slight, smoothness the best of the day (user); each of
+       the 6 shares of the rows missed the scan 16 to 42 times in 5 s, 10 frames a second, 22 ms each in the driver.
+     - The black boxes are the `TcimBdso` draws (the label shadow, "darken source over"): with the trace line carrying
+       the pipeline's and the fragment function's labels, `metal_skip=TcimBdso` took them away (`logs/210447-run.log`,
+       user): 59 kinds of `PBGRAXm_TcimBdsoA2Xhf_Ialp`, a variant default.pipelinelib has, and 1 of `_Icir`, which it
+       lacks. Octagon corners, flicker on a page change and slight tearing stayed.
+     - Missing variants from the general uber shaders (iOS 16.4 simulator runtime's QuartzCore library, out of Xcode
+       14.3.1; `tools/ca-metallib.py CA_QC_GENERIC=1`, kept outside the repository): as the window server's library,
+       `Failed to find specialized function in pipeline library` and backboardd aborted (`logs/211025-run.log`);
+       compiled bare from a second library, refused (`reads its render targets through slots past the 16`, a respring,
+       `logs/211738-run.log`); specialised with CoreAnimation's own constants (`ca_generic=`), never used: CoreAnimation
+       asked for no `fixed_*` function with constants (`logs/212716-run.log`). The boxes and corners stayed (user).
+     - `metal_gmem=1`: the label passes stayed in sysmem (`its like had 23 draws at most lately`, `logs/213330-run.log`);
+       with `metal_gmem_draws=1` everything in GMEM: no error in the log, but the lock screen with the wallpaper cut and
+       no clock (user photo, `logs/213908-run.log`). GMEM does not draw right on this chip.
+     - `hakios-metal-probe` built for the A619 (`CHIP=0x06010901 MESA=1`, `RC_JOBS=rc.jobs.metalprobe`,
+       `logs/214607-run.log`): copies, fills and 40 command buffers in flight pass; the first compute dispatch
+       (`chain160_air`) is not finished in 5 s and the GPU does not answer again (`gpu_recover=1` did not bring it back),
+       so the 227 checks after it fail with it.
+     - `--no-compute` (stages 5 to 7 left out, `rc.jobs.metalprobe.draws`, `logs/215435-run.log`): 85 draw checks pass
+       (triangles, vertex fetch, clears, every blend mode, 2D/3D/cube/ASTC textures, depth, MSAA, indexed, instanced,
+       constant buffers); wrong: cube arrays, 1D arrays, bicubic over a step, and `a half constant in half arithmetic`
+       (63 of 4032 pixels right); then `halfs from a constant buffer` hung the GPU and the rest failed with it, the
+       framebuffer fetch checks (9u) among them. CoreAnimation's uber shaders are the half-precision (`lph`) ones.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does

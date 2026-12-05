@@ -374,11 +374,12 @@ static const char* dimName(uint8_t dim) {
 }
 
 int main(int argc, char** argv) {
-    bool recover = false, bisect = false, binTrace = false;
+    bool recover = false, bisect = false, binTrace = false, noCompute = false;
     compute::Options chosen;   // what the dispatches of stage 5 are encoded with
     std::vector<std::pair<std::string, std::string>> metallibs;   // --metallib FILE FUNCTION: a kernel of the phone's own image
     for (int i = 1; i < argc; i++) {
         recover = recover || strcmp(argv[i], "--recover") == 0;
+        noCompute = noCompute || strcmp(argv[i], "--no-compute") == 0;
         bisect = bisect || strcmp(argv[i], "--bisect") == 0;
         binTrace = binTrace || strcmp(argv[i], "--bin-trace") == 0;
         // --notail: no end-of-dispatch events and waits of our own; the kernel's own CACHE_FLUSH_TS fence closes the
@@ -522,6 +523,9 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --no-compute: stages 5 to 7 left out, for a chip whose dispatches hang and take the GPU with them, so that the draws
+    // of stage 9 still run (veux, A619: the first dispatch hung and gpu_recover=1 did not bring the GPU back, logs/214607-run.log)
+    if (!noCompute) {
     // 5. compute, in order of hazard: the first shader instructions this driver has ever had the GPU run. The fake GPU
     // checked that the dispatch holds together; only this says whether the GPU runs it, and what it writes.
     {
@@ -1763,6 +1767,7 @@ int main(int argc, char** argv) {
             }
         }
     }
+    }   // --no-compute
 
     // 9. the first draw: one triangle, then the pair, then per-vertex colours, into a 64x64 RGBA8Unorm target in sysmem
     // mode. The fake GPU held every one of these streams together; only this says whether the GPU draws them, where, and

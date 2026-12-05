@@ -1627,6 +1627,72 @@ hm_ca_metallib(void)
 	return path;
 }
 
+/*
+ * Boot-arg ca_generic=PATH: a second library whose uber shaders are general and of this CoreAnimation's generation (an iOS
+ * 16.4 simulator runtime's, tools/ca-metallib.py CA_QC_GENERIC=1), opened by this plug-in alone. It cannot be the window
+ * server's own library (ca_metallib=): default.pipelinelib's pipelines look their specialised functions up in that one,
+ * and with the general ones there Metal said "Failed to find specialized function in pipeline library" and backboardd
+ * aborted at start (veux, logs/211025-run.log). Nor can its functions be compiled bare: unspecialised,
+ * fixed_frag_lph_cph keeps every path and reads render targets past the 16 slots the table holds, the pipeline was
+ * refused and CoreAnimation aborted (logs/211738-run.log). So each fixed_* function CoreAnimation specialises
+ * (-newFunctionWithName:constantValues:error:, hm_fn_constants) gets a twin from this library specialised with the same
+ * values, kept on it (hm_ca_twin); a pipeline default.pipelinelib has no variant for compiles the twins (hm_ca_missing).
+ * nil when the boot-arg is not given or the library did not open.
+ */
+static id
+hm_ca_generic_library(id<MTLDevice> device)
+{
+	static id lib;
+	static dispatch_once_t once;
+
+	dispatch_once(&once, ^{
+		char args[1024] = "", *at, *end;
+		size_t size = sizeof(args) - 1;
+
+		if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) != 0 || (at = strstr(args, "ca_generic=")) == NULL) {
+			return;
+		}
+		at += strlen("ca_generic=");
+		for (end = at; *end != '\0' && *end != ' '; end++) {
+		}
+		*end = '\0';
+		id<MTLDevice> d = device != nil ? device : MTLCreateSystemDefaultDevice();
+		NSError *e = nil;
+
+		lib = [d newLibraryWithURL:[NSURL fileURLWithPath:@(at)] error:&e];
+		hm_print("ca_generic: %s %s%s\n", at, lib ? "opened" : "not opened: ", lib ? "" : [[e description] UTF8String]);
+	});
+	return lib;
+}
+
+static char hm_ca_twin_key;
+
+/* the general twin kept on FUNCTION, or nil */
+static id
+hm_ca_twin(id function)
+{
+	return function != nil ? objc_getAssociatedObject(function, &hm_ca_twin_key) : nil;
+}
+
+/* YES for a pipeline CoreAnimation makes at run time whose fragment variant default.pipelinelib lacks */
+static BOOL
+hm_ca_missing(NSString *pipeline)
+{
+	if (pipeline == nil || ![pipeline hasPrefix:@"com.apple.coreanimation.draw."]) {
+		return NO;
+	}
+	hm_ca_load();
+	if (hm_ca_pipelines[pipeline] != nil) {
+		return NO;
+	}
+	NSString *spec = [pipeline substringFromIndex:[@"com.apple.coreanimation.draw." length]];
+	NSRange under = [spec rangeOfString:@"_"];
+	NSString *frag = under.location != NSNotFound ?
+		[@"com.apple.coreanimation.frag." stringByAppendingString:[spec substringFromIndex:NSMaxRange(under)]] : nil;
+
+	return frag != nil && hm_ca_variants[frag] == nil;
+}
+
 static NSData *
 hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
 {
@@ -1977,6 +2043,22 @@ hm_fn_constants(id self, SEL sel, NSString *name, MTLFunctionConstantValues *val
 	if (other != nil && f != nil) {
 		if (error != NULL) *error = nil;
 		HM_ONCE("the library has no %s: %s stands in for it (with constants)\n", [name UTF8String], [other UTF8String]);
+	}
+	/* the general twin, specialised with the same values (hm_ca_generic_library says why) */
+	if (f != nil && [name hasPrefix:@"fixed_"] && self != hm_ca_generic_library([f device])) {
+		id lib = hm_ca_generic_library([f device]);
+		NSError *e = nil;
+		id twin = lib != nil ? hm_orig_fn_constants(lib, sel, name, values, &e) : nil;
+		static unsigned told;
+
+		if (twin != nil) {
+			objc_setAssociatedObject(f, &hm_ca_twin_key, twin, OBJC_ASSOCIATION_RETAIN);
+			[twin release];
+		}
+		if (lib != nil && told++ < 8) {
+			hm_print("ca_generic: %s specialised by CoreAnimation; its general twin %s%s\n", [name UTF8String],
+				 twin != nil ? "made" : "not made: ", twin != nil ? "" : [[e description] UTF8String]);
+		}
 	}
 	return f;
 }
@@ -3229,8 +3311,22 @@ hm_describe_function(id f)
 		return [self hakiosRefuse:error what:"a render pipeline"
 				      why:@"a function does not answer bitcodeData, so its AIR cannot be read (not an _MTLFunction of this Metal?)"];
 	}
-	vsAir = hm_bitcode_for(vs, [descriptor label], YES);
-	fsAir = fs != nil ? hm_bitcode_for(fs, [descriptor label], NO) : nil;   /* nil: the built-in fragment function */
+	if (hm_ca_twin(vs) != nil && hm_ca_twin(fs) != nil && hm_ca_missing([descriptor label])) {
+		/* no variant for it in default.pipelinelib: the general twins, their bitcode and their constants (ca_generic) */
+		static unsigned told;
+
+		vs = hm_ca_twin(vs);
+		fs = hm_ca_twin(fs);
+		vsAir = ((NSData *(*)(id, SEL))objc_msgSend)(vs, sel_getUid("bitcodeData"));
+		fsAir = ((NSData *(*)(id, SEL))objc_msgSend)(fs, sel_getUid("bitcodeData"));
+		if (told++ < 40) {
+			hm_print("ca_generic: %s compiled from the general twins of %s and %s\n", [[descriptor label] UTF8String],
+				 [[vs name] UTF8String], [[fs name] UTF8String]);
+		}
+	} else {
+		vsAir = hm_bitcode_for(vs, [descriptor label], YES);
+		fsAir = fs != nil ? hm_bitcode_for(fs, [descriptor label], NO) : nil;   /* nil: the built-in fragment function */
+	}
 	if (vsAir == nil || [vsAir length] == 0 || (fs != nil && (fsAir == nil || [fsAir length] == 0))) {
 		return [self hakiosRefuse:error what:"a render pipeline"
 				      why:[NSString stringWithFormat:@"%@ or %@ has no bitcode", [vs name], [fs name]]];
@@ -3305,7 +3401,10 @@ hm_describe_function(id f)
 			if (fc[i].bits != 0) [set appendFormat:@" %u=%llu", fc[i].index, (unsigned long long)fc[i].bits];
 			else [zero appendFormat:@",%u", fc[i].index];
 		}
-		hm_note_constants(program, set);
+		/* the labels beside them: CoreAnimation's variant (TcimBdsoA2Xhf_Icir, ...) is in the fragment function's
+		 * label, not in the program's name, and metal_skip matches only what the trace line holds */
+		hm_note_constants(program, [NSString stringWithFormat:@"%@ [%@ %@]", set, [descriptor label],
+							     [[descriptor fragmentFunction] label]]);
 		if (hm_tracing()) {
 			/* the module this Metal hands over is the function already specialised (a few KB, not the library's
 			 * 100), so its size and hash, not the library's, say which code a pipeline runs */
