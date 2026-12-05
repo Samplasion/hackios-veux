@@ -26,6 +26,15 @@ DEVICES = {
         'dir': 'moto-g85',
         'default_out': 'xnu-malmo.img',
     },
+    # Redmi Note 11 Pro 5G / POCO X4 Pro 5G: Mu-Silicium Resources/Configs/veux.toml
+    'veux': {
+        'pkg': 'veux',
+        'fd_base': 0x9FC00000,
+        'fd_size': 0x300000,
+        'header_version': 3,
+        'dir': 'veux',
+        'default_out': 'xnu-veux.img',
+    },
     'poco-x5-pro': {
         'pkg': 'redwood',
         'fd_base': 0x9FD00000,
