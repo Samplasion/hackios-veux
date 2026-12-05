@@ -35,6 +35,10 @@
  *                  to the chip); every contact logged with its raw id, x and y, nothing posted yet.
  *                  A header with bit 6 (a request of the firmware's) is not acknowledged: nothing
  *                  here can serve one. After 50 reports in a row that fail, the loop gives up.
+ *   veux_touch=3   ... and the contacts posted to /dev/hakios-touch (down, move, up), scaled from the
+ *                  chip's range to 0..65535: 8640 x 19200 as the device tree says (touch_max_x=,
+ *                  touch_max_y= to change it). Only each finger's landing and lifting is logged,
+ *                  raw and scaled.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -308,6 +312,53 @@ regs_write(uint16_t reg, const uint8_t *values, unsigned count)
 #define GT_MAX_CONTACTS         10
 
 static uint32_t poll_us = 8000;
+static uint32_t max_x = 8640, max_y = 19200;
+
+static struct {
+	bool down, seen;
+	uint32_t x, y, raw_x, raw_y;
+} contact[GT_MAX_CONTACTS];
+
+static unsigned be16(const uint8_t *p);
+
+/* the report's contacts against the ones down before: landings, moves and lifts posted */
+static void
+post(const uint8_t *points, unsigned n)
+{
+	for (unsigned id = 0; id < GT_MAX_CONTACTS; id++) {
+		contact[id].seen = false;
+	}
+	for (unsigned i = 0; i < n; i++) {
+		const uint8_t *p = points + i * 8;
+		uint32_t id = p[0] >> 4, kind = p[0] & 15, rx = be16(p + 2), ry = be16(p + 4), x, y;
+
+		if (id >= GT_MAX_CONTACTS || kind == 1 || kind == 3) {  /* 1 and 3: a pen (ios-sweet) */
+			continue;
+		}
+		x = rx >= max_x ? 65535 : rx * 65535 / max_x;
+		y = ry >= max_y ? 65535 : ry * 65535 / max_y;
+		contact[id].seen = true;
+		if (!contact[id].down) {
+			hakios_touch_post(HAKIOS_TOUCH_DOWN, id, x, y);
+			say("gt9896: finger %u down at %u, %u (raw %u, %u of %u x %u)\n", id, x, y, rx, ry, max_x, max_y);
+		} else if (contact[id].x != x || contact[id].y != y) {
+			hakios_touch_post(HAKIOS_TOUCH_MOVE, id, x, y);
+		}
+		contact[id].down = true;
+		contact[id].x = x;
+		contact[id].y = y;
+		contact[id].raw_x = rx;
+		contact[id].raw_y = ry;
+	}
+	for (unsigned id = 0; id < GT_MAX_CONTACTS; id++) {
+		if (contact[id].down && !contact[id].seen) {
+			hakios_touch_post(HAKIOS_TOUCH_UP, id, contact[id].x, contact[id].y);
+			say("gt9896: finger %u up at %u, %u (raw %u, %u)\n", id, contact[id].x, contact[id].y, contact[id].raw_x,
+			    contact[id].raw_y);
+			contact[id].down = false;
+		}
+	}
+}
 
 static unsigned
 be16(const uint8_t *p)
@@ -374,6 +425,10 @@ one_report(void)
 		say("gt9896: the ack was not acknowledged\n");
 		return -1;
 	}
+	if (level >= 3) {
+		post(points, n);
+		return 1;
+	}
 	if (n == 0) {
 		say("gt9896: all up\n");
 	}
@@ -392,10 +447,17 @@ reports(void)
 	unsigned bad = 0, good = 0;
 
 	PE_parse_boot_argn("touch_poll_us", &poll_us, sizeof(poll_us));
+	PE_parse_boot_argn("touch_max_x", &max_x, sizeof(max_x));
+	PE_parse_boot_argn("touch_max_y", &max_y, sizeof(max_y));
+	if (max_x == 0 || max_y == 0) {
+		max_x = 8640;
+		max_y = 19200;
+	}
 	if (poll_us < 1000) {
 		poll_us = 1000;
 	}
-	say("gt9896: level 2: reports, the interrupt line looked at every %u us\n", poll_us);
+	say("gt9896: level %u: reports, the interrupt line looked at every %u us%s\n", level, poll_us,
+	    level >= 3 ? ", posted to /dev/hakios-touch" : "");
 	for (;;) {
 		if (!level_of(PIN_INT)) {
 			int r = one_report();
@@ -443,7 +505,7 @@ gt9896_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
 	say("gt9896: level %u: %s\n", level, level == 1 ? "a look, writing nothing to the chip" :
-	    "a look, then the reports, acknowledged and logged");
+	    level == 2 ? "a look, then the reports, acknowledged and logged" : "the touch screen for /dev/hakios-touch");
 	show_pins("as the bootloader left them");
 	if (!look("as found")) {
 		say("gt9896: avdd (gpio%u) and dvdd (gpio%u) on, reset (gpio%u) low 10 ms, then high\n", PIN_AVDD, PIN_DVDD,
@@ -477,8 +539,8 @@ hakios_gt9896_init(void)
 	if (!PE_parse_boot_argn("veux_touch", &level, sizeof(level)) || level == 0) {
 		return;
 	}
-	if (level > 2) {
-		level = 2;
+	if (level > 3) {
+		level = 3;
 	}
 	if (kernel_thread_start(gt9896_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
