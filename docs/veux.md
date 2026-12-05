@@ -224,6 +224,14 @@ Differences that need porting work:
      `-v` console keeps drawing over the system; faster than the first run, still slow. The About screen
      showed the loader's default serial `MALMOMOTOG85`: `devices/veux/soc.args` now passes
      `serial_number=VEUXRN11P5G`.
+   - Run without `-v`, with `cpufreq=1` (2026-12-05, `bootcpu=7 cpufreq=1 gpu=1 veux_touch=3 buttons=1`,
+     300 s, `logs/180500-run.log.live`): `cpufreq: group 1 (1 of our cores): row 0 -> 9 of the frequency
+     table, 2208 MHz` (the A78 group, first run of `cpufreq_blair`). Frames through the GPU: 25 to 35 a
+     second at best, 2 to 11 at worst, about 5 ms each in the framebuffer driver (25 to 40 ms with `-v`,
+     whose console drew over every frame). 118 finger lines; a configuration request acknowledged. The
+     driver still says the GPU clock is 0 MHz. The run did not come back at its end (watchdog reset).
+     User report: the wallpaper renders after a couple of minutes, quite a bit faster than before, not
+     usable day to day; About shows `VEUXRN11P5G`.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
