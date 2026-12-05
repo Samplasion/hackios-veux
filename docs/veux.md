@@ -128,7 +128,14 @@ Differences that need porting work:
      directories of the data volume, walk our image, follow a symlink, creating a file gives EROFS,
      read a 300 KB file, seek and read, mmap the file, exec a second program from the image; the tenth
      was not seen. All need init's own image (`userland/build.sh`: `etc/motd`, `share/pattern.bin`,
-     `/private/var`, `/tmp`), which this ramdisk (the `init` binary alone) does not have. Also on screen: `No
+     `/private/var`, `/tmp`), which this ramdisk (the `init` binary alone) does not have.
+   - Same loader and kernel with a minimal APFS root as `md0` (`tools/apfs/mkapfs.py`, 4 MiB): prebuilt
+     `init` as `/sbin/launchd`, `bin/child`, `etc/motd`, an empty `etc/rc`, `share/pattern.bin`,
+     `private/var`, `private/tmp`, `tmp -> private/tmp`, `dev`; no `root_apfs=`, `var_hfs=` or
+     `ufs_write=1` (2026-12-05, user's reading): one check failed, "create the directories of the data
+     volume". It reads `etc/var.skel`, the data volume's template (`sysimage/mkvarskel.py`, from the
+     Darwin image), which this root does not carry. So the memory filesystem, file reads, seek, mmap,
+     fork, exec and the `/tmp` file tests pass on veux. Also on screen: `No
      _nvramController`, `initializeVariables failed, ret=0xe00002d8`; kernel buffer:
      `initialize_screen: b=85200000, w=00000438, h=00000960, r=000010E0`, `pe_arm_map_interrupt_controller:
      failed to find the interrupt-controller`, `pe_arm_init_debug: failed to find cpu-debug-interface`,
