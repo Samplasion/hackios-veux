@@ -164,6 +164,12 @@ Differences that need porting work:
      the PM6125's power-on block (slave 0, `0x800`; the PMK8350's at `0x1300` is disabled); volume up
      on PMR735A GPIO1 (slave 4, `0x8800`), pulled up, low when held. All three keys reported pressed
      and released (user report).
+   - First Darwin boot (2026-12-05), RAM only: loader `--usb` image on `boot_b` (comes up as
+     `product: xnuloader`, `version: 0.5`), `xl ramdisk` of `system.apfs` (2361 MB in 76 s, 31 MB/s),
+     then `xl run` with `-v veux_touch=3 buttons=1` and the SoC args, `XL_SECS=180`. iOS reached the
+     home screen: the clock right (in UTC), app icons drawn, widgets white, wallpaper black; touch
+     worked; drawing slow (software, no GPU). Then it hung and the watchdog reset the phone. No log:
+     without `bootcpu=` the loader does not answer during a run.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
