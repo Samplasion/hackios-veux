@@ -10,3 +10,4 @@ soc_ipa_stream_uc=0x4a2
 soc_pas_mpss=0x4
 soc_pas_ipa=0xf
 soc_ipa_fw=ipa_fws
+cpufreq_blair=1

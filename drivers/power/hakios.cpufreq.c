@@ -10,6 +10,12 @@
  * says more).
  *
  * Register layout: Linux drivers/cpufreq/qcom-cpufreq-hw.c ("epss" variant).
+ *
+ * Boot-arg cpufreq_blair=1 (with cpufreq=1): the SM6375 "blair" of the Redmi Note 11 Pro 5G (veux),
+ * whose device tree (qcom,cpufreq-hw, "qcom,cpufreq-hw-epss") has the same EPSS block at 0xfd91000
+ * with two groups: cores 0 to 5 (Cortex-A55) and cores 6 and 7 (Cortex-A78). The memory bandwidth
+ * vote below (ddr=) is made for the SC7280's RPMh and is left out there: its addresses are not
+ * checked for blair.
  */
 #include <kern/clock.h>
 #include <kern/thread.h>
@@ -56,7 +62,10 @@ tell(const char *format, ...)
 
 #define EPSS_PHYS               0x18591000UL    /* three groups ("domains") of 0x1000: small cores, big, biggest */
 #define EPSS_DOMAIN_SIZE        0x1000UL
-#define EPSS_DOMAINS            3
+#define EPSS_DOMAINS            3               /* at most */
+#define EPSS_PHYS_BLAIR         0x0fd91000UL    /* two groups: cores 0-5, cores 6-7 */
+
+static bool blair;
 #define EPSS_FREQ_TABLE         0x100           /* a word per row: [31:30] clock source, [7:0] multiple of 19.2 MHz */
 #define EPSS_TABLE_ROWS         40
 #define EPSS_PERF_STATE         0x320           /* the row that is wanted */
@@ -83,6 +92,9 @@ domain_of(uint32_t phys_id)
 {
 	uint32_t core = (phys_id >> 8) & 0xff;
 
+	if (blair) {
+		return core < 6 ? 0 : 1;
+	}
 	return core < 4 ? 0 : core < 7 ? 1 : 2;
 }
 
@@ -92,7 +104,7 @@ raise_domain(uint32_t domain, uint32_t cores)
 	uint32_t top = 0, top_khz = 0, was;
 	vm_offset_t base;
 
-	base = ml_io_map(EPSS_PHYS + domain * EPSS_DOMAIN_SIZE, EPSS_DOMAIN_SIZE);
+	base = ml_io_map((blair ? EPSS_PHYS_BLAIR : EPSS_PHYS) + domain * EPSS_DOMAIN_SIZE, EPSS_DOMAIN_SIZE);
 	for (uint32_t row = 0; row < EPSS_TABLE_ROWS; row++) {
 		uint32_t entry = *(volatile uint32_t *)(base + EPSS_FREQ_TABLE + 4 * row);
 		uint32_t khz = (entry >> 30) ? XO_KHZ * (entry & 0xff) : ALTERNATE_KHZ;
@@ -563,9 +575,13 @@ hakios_cpufreq_init(void)
 	uint32_t enabled = 0, membench = 0, cores[EPSS_DOMAINS] = { 0 }, before, here;
 
 	load_start();
+	PE_parse_boot_argn("cpufreq_blair", &enabled, sizeof(enabled));
+	blair = enabled != 0;
 	enabled = 2;
 	PE_parse_boot_argn("ddr", &enabled, sizeof(enabled));
-	if (enabled == 1) {
+	if (blair) {
+		/* ddr= is made for the SC7280's RPMh: not on blair */
+	} else if (enabled == 1) {
 		ddr_look();
 		ddr_slots();
 	} else if (enabled == 2 && cpufreq_wanted()) {

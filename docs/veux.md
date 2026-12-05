@@ -170,6 +170,13 @@ Differences that need porting work:
      home screen: the clock right (in UTC), app icons drawn, widgets white, wallpaper black; touch
      worked; drawing slow (software, no GPU). Then it hung and the watchdog reset the phone. No log:
      without `bootcpu=` the loader does not answer during a run.
+   - cpufreq: veux's device tree has the EPSS block (`qcom,cpufreq-hw-epss`) at `0xfd91000`, two groups:
+     cores 0-5 (A55) in group 0, cores 6-7 (A78) in group 1. `hakios.cpufreq.c` takes it with
+     `cpufreq_blair=1` (in `devices/veux/soc.args`); the SC7280 memory vote (`ddr=`) is skipped there.
+     Built, not yet run. `bootcpu=N` is generic (PSCI `CPU_ON`); core 7 is MPIDR `0x700`.
+   - GPU firmware: the device tree names the zap shader `a615_zap` (not malmo's `gen6_3_25_0_zap`),
+     GPU `qcom,adreno-gpu-a619-holi`, chipid `0x06010901`; kgsl says `Adreno619v2`. Android's `shell`
+     user cannot list or read `/vendor/firmware` or `/vendor/firmware_mnt`: the files need root to pull.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
      not define it: pass `PAYLOAD_BASE=0xF0000000` before testing the loader.
 3. Display console and the APFS ramdisk from RAM.
