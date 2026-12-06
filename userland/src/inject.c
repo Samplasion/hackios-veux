@@ -1301,7 +1301,12 @@ watch_metallib_lookups(const char *arguments)
 	if (at != NULL) {
 		size_t length = strcspn(at + 12, " ");
 
-		if (length < sizeof(path)) {
+		if (memchr(at + 12, '/', length) == NULL && length < 64) {
+			/* the short form, for room on the 607-character command line: ca_metallib=sim is
+			 * /redwood/share/ca-share-sim/QuartzCore-default.metallib */
+			snprintf(path, sizeof(path), "/redwood/share/ca-share-%.*s/QuartzCore-default.metallib", (int)length, at + 12);
+			ca_metallib = path;
+		} else if (length < sizeof(path)) {
 			memcpy(path, at + 12, length);
 			ca_metallib = path;
 		}
