@@ -581,10 +581,13 @@ rm -rf big
 for f in $(cd root && find lib bin -type f -size +4M 2>/dev/null); do
 	mkdir -p big/$(dirname $f)
 	mv root/$f big/$f
-	ln -s /usr/local/redwood/$f root/$f
-	echo "build.sh: $f ($(stat -c %s big/$f) bytes) in the system image, /usr/local/redwood/$f"
+	# FLASHBOOT=1: the root is Apple's volume on the flash, which has no /usr/local/redwood; the files go into
+	# flashboot.apfs's boot volume instead, which is /private/preboot once the flash is the root (below)
+	BIGDIR=/usr/local/redwood; [ -n "$FLASHBOOT" ] && BIGDIR=/private/preboot/big
+	ln -s $BIGDIR/$f root/$f
+	echo "build.sh: $f ($(wc -c < big/$f | tr -d ' ') bytes) in $BIGDIR/$f"
 done
-[ -d big ] && SYSTEM=1          # (the links point into it: it is made again with them)
+[ -d big ] && [ -z "$FLASHBOOT" ] && SYSTEM=1          # (the links point into it: it is made again with them)
 # the image: zlib where it saves room (a small file whole in its attribute, as Apple keeps them); fw/
 # as it is, which the kernel's drivers use where it lies in memory (drivers/storage/hakios.image.c)
 python3 ../tools/apfs/mkapfs.py -z --plain fw -o root.apfs redwood=root | tail -1
@@ -610,6 +613,8 @@ if [ -n "$FLASHBOOT" ] && [ -f $CACHE/dyld_shared_cache_arm64 ]; then
 	rm -rf flashboot flashboot.os
 	mkdir -p flashboot/sbin flashboot/redwood flashboot/dev flashboot/flash flashboot/Cryptexes/OS flashboot/Cryptexes/App
 	cp obj/stage0 flashboot/sbin/launchd
+	# the libraries of more than 4 MB (above): root.apfs's links point at /private/preboot/big
+	[ -d big ] && cp -a big flashboot/big
 	# the OS cryptex, and the shared cache in it, only where this image will carry it:
 	# with CRYPTEXES=flash the cryptexes are read from the phone's flash and this tree is
 	# built and thrown away unused. The guard ends with the cache: everything after it goes
@@ -664,7 +669,7 @@ if [ -n "$FLASHBOOT" ] && [ -f $CACHE/dyld_shared_cache_arm64 ]; then
 		rm -f flashboot.os.apfs
 	fi
 	rm -rf flashboot flashboot.os flashboot.boot.apfs
-	echo "flashboot.apfs: $(( $(stat -c %s flashboot.apfs) / 1048576 )) MB"
+	echo "flashboot.apfs: $(( $(wc -c < flashboot.apfs) / 1048576 )) MB"
 fi
 
 # --- the system image -----------------------------------------------------------------------------

@@ -413,6 +413,26 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
 2. Metal on the Adreno 619 (references above).
 3. Touch: contacts at the screen's edge (ios-sweet patch 0071).
 4. Booting from the phone's storage instead of a RAM upload (asks before anything is written).
+   - `darwin` carved (2026-12-06, with the user's go-ahead): userdata's f2fs shrunk online to 81.66 GiB
+     (`F2FS_IOC_RESIZE_FS`, after moving every file out of the last 20 GiB), then `tools/userdata-carve.py`'s table
+     written from Android root, both copies read back. `darwin` is entry 22, `sda23`, LBA 24401920..29644794
+     (5242875 blocks of 4096, 20.000 GiB, APFS type); Android's data kept, boot fsck clean.
+   - Filled from Android root with `dd` to `/dev/block/by-name/darwin` only, each piece's sha256 checked on the
+     phone before and read back after: the IPSW's root volume (`tools/apfs/dmg.py extract --apfs`) at block 0
+     (1374208 blocks), the OS cryptex `096-04666-078.dmg` at 1374208 (665600), the App cryptex `096-03536-083.dmg`
+     at 2039808 (2560); the data area starts at 2042368 (`UFS_WRITE_FIRST`). `tools/darwin-write.py` is the first
+     phone's (sda34) and refuses this one.
+   - Run (2026-12-06, `logs/122838-run.log`): `CRYPTEXES=flash FLASHBOOT=1 GL=1 REST=1 METAL_PLUGIN=ca`,
+     `./xl ramdisk userland/flashboot.apfs`, `root_apfs=ufs_darwin ufs=2` with `metal.args`: the Darwin volume is
+     the root, both cryptexes from `/dev/ufs_darwin,c=1` and `c=2`, GL and Metal up, 22-55 frames a second.
+     The user: everything as with the RAM image; the App Library's folder backgrounds a little more opaque and
+     the wallpaper previews in Settings wrong.
+   - Fixed for it: the libraries over 4 MB (`libOSMesa.8.dylib`, `HakiosMetal`) linked to `/usr/local/redwood`,
+     which Apple's volume does not have (CoreAnimation fell back to its software renderer); with `FLASHBOOT=1`
+     `build.sh` now puts them in `flashboot.apfs` and links to `/private/preboot/big`.
+   - Pitfall: XNU keeps 607 characters of the command line. A tree with uncommitted changes adds `-dirty` to
+     `hakios_kver`; once that cut `fb_intf=0x5e6b800` to `fb_intf=0x5e` and `beamProbe` panicked on the unaligned
+     read. `ufs=2` is ours to pass (the loader does not add it); `metal_fps=1` was dropped to make room.
 5. Battery level from the fuel gauge.
 6. Audio.
 7. Haptics (AW8624).
