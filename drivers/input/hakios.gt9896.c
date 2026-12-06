@@ -447,7 +447,20 @@ one_report(void)
 		return -1;
 	}
 	if (n != 0) {
-		if (!regs_read(GT_REG_POINTS, points, n * 8 + 2) || !sum_good(points, n * 8 + 2)) {
+		/*
+		 * The contacts' read can fail while the header's just before it worked: with a finger held still the chip
+		 * does not always answer it at once (2026-12-06, veux: the read failed, the buffer stayed zeros, header good;
+		 * dropped, the finger looked frozen to iOS). Tried again, a millisecond apart, before the report is dropped.
+		 */
+		bool got = false;
+
+		for (unsigned tries = 0; tries < 4 && !got; tries++) {
+			if (tries != 0) {
+				wait_ms(1);
+			}
+			got = regs_read(GT_REG_POINTS, points, n * 8 + 2) && sum_good(points, n * 8 + 2);
+		}
+		if (!got) {
 			static unsigned dumped;
 
 			say("gt9896: the %u contacts: unreadable or bad sum\n", n);
