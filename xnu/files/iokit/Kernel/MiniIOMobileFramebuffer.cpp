@@ -240,8 +240,326 @@ static TUNABLE(uint32_t, gFBSolid, "fbsolid", 0);
  * boot loader's level stands. This scales what is drawn, and 100 (the default) costs nothing.
  */
 static TUNABLE_WRITEABLE(uint32_t, gBrightness, "fb_brightness", 100);
-SYSCTL_UINT(_kern_hakios, OID_AUTO, brightness, CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY, &gBrightness, 0,
-    "how many per cent of its brightness the picture is drawn at (0 to 100)");
+/*
+ * Boot-arg fb_dsi_bl=0/1/2: MIPI-DSI DCS 0x51 hardware panel brightness for SM6375 / veux
+ * (Panel_k6s_38_0c_0a_fhdp_dsc_vid: 2-byte MSB-first DBV 4..2047, video mode HS).
+ * 0 = off (software pixel dimming), 1 = read-only DSI0 probe, 2 = active hardware brightness.
+ * Ported from upstream oosexgang/hakios-xnu-kernel common (drivers/board/backlight.c & backlight_core.h).
+ */
+static TUNABLE(uint32_t, gDsiBl, "fb_dsi_bl", 0);
+static TUNABLE(uint32_t, gDsiBlMax, "bl_max", 2047);
+static volatile bool gDsiBlActive = false;
+static IOLock * gDsiBlLock = NULL;
+static volatile uint32_t gDsiBlPokes = 0;
+
+static int
+sysctlBrightness SYSCTL_HANDLER_ARGS
+{
+#pragma unused(oidp, arg1, arg2)
+	uint32_t val = gBrightness;
+	int changed = 0;
+	int err = sysctl_io_number(req, val, sizeof(val), &val, &changed);
+
+	if (err == 0 && changed) {
+		if (val > 100) {
+			val = 100;
+		}
+		gBrightness = val;
+		if (gDsiBlLock != NULL) {
+			IOLockLock(gDsiBlLock);
+			gDsiBlPokes++;
+			IOLockWakeup(gDsiBlLock, (void *) &gDsiBlPokes, true);
+			IOLockUnlock(gDsiBlLock);
+		}
+	}
+	return err;
+}
+
+SYSCTL_PROC(_kern_hakios, OID_AUTO, brightness, CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED | CTLFLAG_ANYBODY,
+    NULL, 0, sysctlBrightness, "IU",
+    "how many per cent of its brightness the panel or picture is at (0 to 100)");
+
+#define SM6375_GCC_BASE                 0x01400000UL
+#define SM6375_GCC_DISP_AHB_CBCR        0x1700c
+#define SM6375_DISPCC_BASE              0x05f00000UL
+#define SM6375_DISPCC_MDSS_GDSCR        0x1004
+#define SM6375_DISPCC_MDSS_AHB_CBCR     0x104c
+#define SM6375_DSI0_BASE                0x05e94000UL
+#define DSI_SIZE                        0x400
+#define DSI_HW_VERSION                  0x000
+#define DSI_CTRL                        0x004
+#define   DSI_CTRL_ENABLE               (1u << 0)
+#define   DSI_CTRL_VIDEO_MODE           (1u << 1)
+#define   DSI_CTRL_CMD_MODE             (1u << 2)
+#define DSI_STATUS                      0x008
+#define   DSI_STATUS_CMD_MDP_BUSY       (1u << 2)
+#define DSI_COMMAND_MODE_DMA_CTRL       0x03c
+#define   DMA_CTRL_EMBEDDED             (1u << 28)
+#define   DMA_CTRL_LOW_POWER            (1u << 26)
+#define   DMA_CTRL_BROADCAST            (3u << 30)
+#define DSI_DMA_CMD_LENGTH              0x04c
+#define DSI_CMD_MODE_DMA_SW_TRIGGER     0x090
+#define DSI_INT_CTRL                    0x110
+#define   INT_CMD_DMA_DONE              (1u << 0)
+#define   INT_VIDEO_DONE                (1u << 16)
+#define   INT_ERROR                     (1u << 24)
+#define   INT_STATUS_BITS               (0x1u | 0x100u | 0x400u | 0x1000u | 0x4000u | 0x10000u | 0x100000u | \
+	                                 0x1000000u | 0x10000000u | 0x40000000u)
+#define DSI_TEST_PATTERN_GEN_CTRL       0x15c
+#define   TPG_CMD_DMA_FIFO              ((1u << 1) | (1u << 2) | (3u << 16))
+#define DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL 0x17c
+#define DSI_TPG_DMA_FIFO_RESET          0x1ec
+#define CBCR_ENABLE                     (1u << 0)
+#define CBCR_OFF                        (1u << 31)
+#define GDSC_POWER_ON                   (1u << 31)
+
+static vm_offset_t gDsiRegs = 0, gGccRegs = 0, gDispccRegs = 0;
+static bool gDsiVideoMode = true;
+static bool gDsiFoundKnown = false, gDsiFoundCmdMode = false;
+static uint32_t gDsiFoundDmaCtrl = 0;
+static uint32_t gDsiUnsent = 0, gDsiSentLog = 0, gDsiLastRaw = ~0u;
+
+static inline uint32_t
+dsiRd(vm_offset_t addr)
+{
+	uint32_t v = *(volatile uint32_t *) addr;
+	__builtin_arm_dsb(0xf);
+	return v;
+}
+
+static inline void
+dsiWr(vm_offset_t addr, uint32_t val)
+{
+	__builtin_arm_dsb(0xf);
+	*(volatile uint32_t *) addr = val;
+	__builtin_arm_dsb(0xf);
+}
+
+static inline uint64_t
+dsiNowUs(void)
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns / 1000;
+}
+
+static bool
+dsiReachable(bool mayEnable)
+{
+	if (gGccRegs == 0 || gDispccRegs == 0 || gDsiRegs == 0) {
+		return false;
+	}
+	uint32_t found = dsiRd(gGccRegs + SM6375_GCC_DISP_AHB_CBCR);
+	if (!(found & CBCR_ENABLE)) {
+		if (!mayEnable) {
+			return false;
+		}
+		dsiWr(gGccRegs + SM6375_GCC_DISP_AHB_CBCR, found | CBCR_ENABLE);
+		IODelay(1000);
+		if (!(dsiRd(gGccRegs + SM6375_GCC_DISP_AHB_CBCR) & CBCR_ENABLE)) {
+			dsiWr(gGccRegs + SM6375_GCC_DISP_AHB_CBCR, found);
+			return false;
+		}
+	}
+	if (!(dsiRd(gDispccRegs + SM6375_DISPCC_MDSS_GDSCR) & GDSC_POWER_ON)) {
+		return false;
+	}
+	uint32_t clk = dsiRd(gDispccRegs + SM6375_DISPCC_MDSS_AHB_CBCR);
+	if (clk & CBCR_OFF) {
+		if (!mayEnable) {
+			return false;
+		}
+		dsiWr(gDispccRegs + SM6375_DISPCC_MDSS_AHB_CBCR, clk | CBCR_ENABLE);
+		IODelay(1000);
+		if (dsiRd(gDispccRegs + SM6375_DISPCC_MDSS_AHB_CBCR) & CBCR_OFF) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void
+dsiIntClear(uint32_t bits)
+{
+	dsiWr(gDsiRegs + DSI_INT_CTRL, (dsiRd(gDsiRegs + DSI_INT_CTRL) & ~INT_STATUS_BITS) | bits);
+}
+
+static bool
+dsiIntWait(uint32_t bit, uint64_t us)
+{
+	uint64_t until = dsiNowUs() + us;
+	while (!(dsiRd(gDsiRegs + DSI_INT_CTRL) & bit)) {
+		if (dsiNowUs() > until) {
+			return false;
+		}
+		IODelay(20);
+	}
+	return true;
+}
+
+/* Perceptual gamma curve (level 0..1000 -> 0..65535, level^2.2) from upstream backlight_core.h. */
+static uint32_t
+dsiPercentToRaw(uint32_t percent)
+{
+	static const uint32_t gamma[17] = {
+		0, 147, 676, 1648, 3104, 5072, 7574, 10632,
+		14263, 18482, 23303, 28739, 34802, 41503, 48853, 56860, 65535
+	};
+	const uint32_t rawMin = 4;
+	const uint32_t rawMax = gDsiBlMax > rawMin && gDsiBlMax <= 0xffff ? gDsiBlMax : 2047;
+	uint32_t level = percent >= 100 ? 1000 : percent * 10;
+	uint32_t q16;
+
+	if (percent == 0) {
+		return 0;
+	}
+	if (level >= 1000) {
+		q16 = gamma[16];
+	} else {
+		uint32_t at = level * 16 * 256 / 1000;
+		uint32_t i = at >> 8, part = at & 255;
+		q16 = gamma[i] + (uint32_t) (((uint64_t) (gamma[i + 1] - gamma[i]) * part) >> 8);
+	}
+	return rawMin + (uint32_t) (((uint64_t) (rawMax - rawMin) * q16 + 32767) / 65535);
+}
+
+static bool
+dsiSendBrightness(uint32_t raw)
+{
+	if (!dsiReachable(true)) {
+		return false;
+	}
+	uint32_t ctrl = dsiRd(gDsiRegs + DSI_CTRL);
+	if (!(ctrl & DSI_CTRL_ENABLE)) {
+		hakios_tl("fb: dsi_bl: DSI controller off, falling back to software brightness\n");
+		gDsiBlActive = false;
+		return false;
+	}
+	if (gDsiVideoMode) {
+		dsiIntClear(INT_VIDEO_DONE);
+		(void) dsiIntWait(INT_VIDEO_DONE, 40000);
+	} else {
+		uint64_t until = dsiNowUs() + 20000;
+		while ((dsiRd(gDsiRegs + DSI_STATUS) & DSI_STATUS_CMD_MDP_BUSY) && dsiNowUs() < until) {
+			IODelay(50);
+		}
+	}
+	if (!gDsiFoundKnown) {
+		gDsiFoundDmaCtrl = dsiRd(gDsiRegs + DSI_COMMAND_MODE_DMA_CTRL);
+		gDsiFoundCmdMode = (ctrl & DSI_CTRL_CMD_MODE) != 0;
+		gDsiFoundKnown = true;
+	}
+	if (!gDsiFoundCmdMode) {
+		dsiWr(gDsiRegs + DSI_CTRL, ctrl | DSI_CTRL_CMD_MODE);
+	}
+	/* 2-byte MSB-first DCS Long Write 0x39: [0x51, raw>>8, raw&0xff], padded with 0xff to 8 bytes (2 words) */
+	uint32_t w0 = 0xc0390003u;
+	uint32_t w1 = 0xff000051u | (((raw >> 8) & 0xffu) << 8) | ((raw & 0xffu) << 16);
+
+	dsiIntClear(INT_CMD_DMA_DONE | INT_ERROR);
+	dsiWr(gDsiRegs + DSI_TEST_PATTERN_GEN_CTRL, 0);
+	dsiWr(gDsiRegs + DSI_TPG_DMA_FIFO_RESET, 1);
+	IODelay(1);
+	dsiWr(gDsiRegs + DSI_TPG_DMA_FIFO_RESET, 0);
+	dsiWr(gDsiRegs + DSI_TEST_PATTERN_GEN_CTRL, TPG_CMD_DMA_FIFO);
+	dsiWr(gDsiRegs + DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL, w0);
+	dsiWr(gDsiRegs + DSI_TEST_PATTERN_GEN_CMD_DMA_INIT_VAL, w1);
+	dsiWr(gDsiRegs + DSI_COMMAND_MODE_DMA_CTRL,
+	    (gDsiFoundDmaCtrl & ~(DMA_CTRL_BROADCAST | DMA_CTRL_LOW_POWER)) | DMA_CTRL_EMBEDDED);
+	dsiWr(gDsiRegs + DSI_DMA_CMD_LENGTH, 8);
+	dsiWr(gDsiRegs + DSI_CMD_MODE_DMA_SW_TRIGGER, 1);
+	bool sent = dsiIntWait(INT_CMD_DMA_DONE, 20000);
+
+	dsiWr(gDsiRegs + DSI_TEST_PATTERN_GEN_CTRL, 0);
+	dsiWr(gDsiRegs + DSI_TPG_DMA_FIFO_RESET, 1);
+	IODelay(1);
+	dsiWr(gDsiRegs + DSI_TPG_DMA_FIFO_RESET, 0);
+	dsiWr(gDsiRegs + DSI_COMMAND_MODE_DMA_CTRL, gDsiFoundDmaCtrl);
+	if (!gDsiFoundCmdMode) {
+		dsiWr(gDsiRegs + DSI_CTRL, dsiRd(gDsiRegs + DSI_CTRL) & ~DSI_CTRL_CMD_MODE);
+	}
+	uint32_t intr = dsiRd(gDsiRegs + DSI_INT_CTRL);
+	dsiIntClear(INT_CMD_DMA_DONE);
+	if (!sent) {
+		if (++gDsiUnsent >= 3) {
+			gDsiBlActive = false;
+		}
+		hakios_tl("fb: dsi_bl: brightness %u NOT SENT in 20 ms (int %#x, status %#x)%s\n",
+		    raw, intr, dsiRd(gDsiRegs + DSI_STATUS), !gDsiBlActive ? ": disabled" : "");
+		return false;
+	}
+	gDsiUnsent = 0;
+	if (gDsiSentLog++ < 12) {
+		hakios_tl("fb: dsi_bl: sent DCS 0x51 raw=%u (%#06x) for %u%% (int %#x)\n", raw, raw, gBrightness, intr);
+	}
+	return true;
+}
+
+static void
+dsiBlThread(__unused void * arg, __unused wait_result_t wr)
+{
+	uint32_t seen = ~0u;
+
+	for (;;) {
+		IOLockLock(gDsiBlLock);
+		while (gDsiBlActive && gDsiBlPokes == seen) {
+			IOLockSleep(gDsiBlLock, (void *) &gDsiBlPokes, THREAD_UNINT);
+		}
+		if (!gDsiBlActive) {
+			IOLockUnlock(gDsiBlLock);
+			return;
+		}
+		seen = gDsiBlPokes;
+		uint32_t pct = gBrightness;
+		IOLockUnlock(gDsiBlLock);
+
+		uint32_t raw = dsiPercentToRaw(pct);
+		if (raw != gDsiLastRaw) {
+			if (dsiSendBrightness(raw)) {
+				gDsiLastRaw = raw;
+			}
+		}
+	}
+}
+
+extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+
+static void
+dsiBlStart(void)
+{
+	if (gDsiBl == 0) {
+		return;
+	}
+	gGccRegs = ml_io_map(SM6375_GCC_BASE, 0x20000);
+	gDispccRegs = ml_io_map(SM6375_DISPCC_BASE, 0x4000);
+	gDsiRegs = ml_io_map(SM6375_DSI0_BASE, DSI_SIZE);
+	if (!dsiReachable(gDsiBl >= 2)) {
+		hakios_tl("fb: dsi_bl: display clocks/GDSC not reachable (mode %u)\n", gDsiBl);
+		return;
+	}
+	uint32_t ver = dsiRd(gDsiRegs + DSI_HW_VERSION);
+	uint32_t ctrl = dsiRd(gDsiRegs + DSI_CTRL);
+	hakios_tl("fb: dsi_bl: DSI0 at %#lx: version %u.%u (%#x), ctrl %#x (%s%s%s), status %#x, dma_ctrl %#x, int %#x\n",
+	    SM6375_DSI0_BASE, ver >> 28, (ver >> 16) & 0xfff, ver, ctrl,
+	    (ctrl & DSI_CTRL_ENABLE) ? "on" : "OFF",
+	    (ctrl & DSI_CTRL_VIDEO_MODE) ? ", video" : "",
+	    (ctrl & DSI_CTRL_CMD_MODE) ? ", command" : "",
+	    dsiRd(gDsiRegs + DSI_STATUS), dsiRd(gDsiRegs + DSI_COMMAND_MODE_DMA_CTRL), dsiRd(gDsiRegs + DSI_INT_CTRL));
+	if (gDsiBl < 2 || (ver >> 28) != 2 || ((ver >> 16) & 0xfff) < 2 || !(ctrl & DSI_CTRL_ENABLE)) {
+		return;
+	}
+	gDsiVideoMode = (ctrl & DSI_CTRL_VIDEO_MODE) != 0;
+	gDsiBlLock = IOLockAlloc();
+	gDsiBlActive = true;
+	thread_t th;
+	if (kernel_thread_start(dsiBlThread, NULL, &th) == KERN_SUCCESS) {
+		thread_deallocate(th);
+		hakios_tl("fb: dsi_bl: active (DCS 0x51, 2B MSB, 4..%u, %s mode)\n",
+		    gDsiBlMax, gDsiVideoMode ? "video" : "command");
+	} else {
+		gDsiBlActive = false;
+	}
+}
 
 static inline uint64_t
 micros(uint64_t absolute)
@@ -754,6 +1072,7 @@ IOMobileFramebuffer::start(IOService * provider)
 	fStatSettleWaitUs = 0;
 	fPipeRegs = fCtlRegs = fMdpTopRegs = NULL;
 	flipStart();
+	dsiBlStart();
 
 	if (gRecSeconds != 0) {
 		/* one piece of physical memory: the loader will send it over USB as it lies */
@@ -962,7 +1281,7 @@ IOMobileFramebuffer::drawRows(const RowJob * job, int32_t y0, int32_t y1, uint32
 	int32_t sx = job->sx, sy = job->sy, sw = job->sw, sh = job->sh;
 	int32_t px0 = job->px0, py0 = job->py0, px1 = job->px1, py1 = job->py1, cx0 = job->cx0, cx1 = job->cx1;
 	bool filter = job->filter;
-	uint32_t scale = gBrightness >= 100 ? 256 : gBrightness * 256 / 100;
+	uint32_t scale = (gDsiBlActive || gBrightness >= 100) ? 256 : gBrightness * 256 / 100;
 
 	for (int32_t y = y0; y < y1; y++) {
 		const uint32_t * from;
@@ -1918,7 +2237,7 @@ IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, 
 	MiniIOSurface * s = surfaces[0];
 	int32_t src[4], dst[4];
 
-	if (!fScanoutOK || gBrightness < 100 || gFBSolid || fRecBase != NULL || fDiff || s == NULL ||
+	if (!fScanoutOK || (!gDsiBlActive && gBrightness < 100) || gFBSolid || fRecBase != NULL || fDiff || s == NULL ||
 	    swapWord(swap, SWAP_SURFACE(0)) == 0) {
 		return NULL;
 	}

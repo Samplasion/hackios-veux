@@ -13,5 +13,6 @@ fb_hz=60
 fb_threads=6
 fb_flip=1
 fb_scanout=1
+fb_dsi_bl=2
 metal_gmem_draws=10
 metal_gmem_off=4

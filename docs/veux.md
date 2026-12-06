@@ -386,8 +386,16 @@ Differences that need porting work:
             6 Cortex-A55 cores (`cpu4`–`cpu7`) in `primary_map` as fake big cores. Wrapping small cores across the 2
             Cortex-A78 cores under `sched_slow_secondaries` demoted all online A55s (`cpu2`–`cpu6`), raising
             `backboardd`'s A78 draw share from ~50% to 83–87% and dropping average draw encoding from 133 us to 79 us
-            (`100150`). Added `fb_flip=1`, `fb_scanout=1`, `metal_gmem_draws=10`, and `metal_gmem_off=4` to
-            `devices/veux/metal.args`.
+            (`100150`). Added `fb_flip=1`, `fb_scanout=1`, `fb_dsi_bl=2`, `metal_gmem_draws=10`, and `metal_gmem_off=4`
+            to `devices/veux/metal.args`.
+          - MIPI-DSI hardware brightness (`fb_dsi_bl=2`, ported from upstream `oosexgang/hakios-xnu-kernel` `common`
+            `drivers/board/backlight.c` & `backlight_core.h`): SM6375 DSI0 (`0x5e94000`, version 2.4 `0x20040001`,
+            `ctrl 0x1f7` video mode) sends 2-byte MSB-first DCS `0x51` (`4..2047`, matching `Panel_k6s_38_0c_0a_fhdp_dsc_vid.xml`'s
+            `39 51 07 FF`) through the TPG command DMA FIFO during video blanking. Verified (`logs/103201-run.log`, user):
+            Control Center slider dims/brightens OLED panel cleanly in hardware with 0 errors (`int 0x10001`), keeping
+            100% zero-copy `fb_scanout` active at all brightness levels (`229/229` and `236/236` scanned, 45–47 fps peak,
+            20–65 us/frame in display driver, 0 underruns, 0 late flushes). Note: `metal_all=1` tested in `102513-run.log`
+            still aborts `SpringBoard` and `mediaserverd` on AGX-only `.pipelinelib` archives, so it stays off by default.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
