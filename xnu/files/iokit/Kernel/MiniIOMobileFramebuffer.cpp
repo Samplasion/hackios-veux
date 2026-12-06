@@ -1933,6 +1933,29 @@ IOMobileFramebuffer::flipStart(void)
 		volatile uint32_t * p = (volatile uint32_t *) (mdss + pipes[i].off);
 		uint32_t addr = p[SSPP_SRC0_ADDR / 4];
 
+		/*
+		 * A run after a run (xl: the loader stays, the next kernel finds the DPU as the last one left it): VIG0 still
+		 * fetches one of that run's flip buffers or a scanned-out surface (2026-12-06, veux: addr 0xf880c000 stride
+		 * 0x1200), so it matched nothing, frames were drawn into a buffer nobody showed and the screen kept the last
+		 * run's picture. VIG0 on, fetching something else: the firmware's set-up put back (what the probe read after a
+		 * cold start: the framebuffer, its stride and size, no offset, unscaled), and it matches.
+		 */
+		if (fPipeRegs == NULL && pipes[i].off == SSPP_VIG_OFF && addr != 0 && addr != (uint32_t) fBasePhys &&
+		    (p[SSPP_SRC_OP_MODE / 4] & 0x80000000u) != 0 && fRowBytes != 0) {
+			uint32_t size = (uint32_t) fPanelHeight << 16 | (uint32_t) fPanelWidth;
+
+			hakios_tl("fb_flip: vig0 fetches %#x, left over from a run before: the firmware's framebuffer put back\n", addr);
+			p[SSPP_SRC_SIZE / 4] = size;
+			p[SSPP_SRC_XY / 4] = 0;
+			p[SSPP_SRC0_STRIDE / 4] = (uint32_t) fRowBytes;
+			for (uint32_t j = 0; j < 9; j++) {
+				p[(SSPP_SW_PIX_EXT + 0x10 * (j / 3) + 4 * (j % 3)) / 4] = j % 3 == 2 ? size : 0;
+			}
+			p[QSEED_OP_MODE / 4] = 0;
+			p[SSPP_SRC0_ADDR / 4] = (uint32_t) fBasePhys;
+			addr = (uint32_t) fBasePhys;
+		}
+
 		hakios_tl("fb_flip: probe %s (mdss+%#x): addr %#x stride %#x size %#x xy %#x fmt %#x op %#x (%s panel %#llx)\n",
 		    pipes[i].name, pipes[i].off, addr, p[SSPP_SRC0_STRIDE / 4], p[SSPP_SRC_SIZE / 4], p[SSPP_SRC_XY / 4],
 		    p[SSPP_SRC_FORMAT / 4], p[SSPP_SRC_OP_MODE / 4], addr == (uint32_t) fBasePhys ? "MATCHES" : "not",
