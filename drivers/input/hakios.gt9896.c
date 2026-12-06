@@ -448,7 +448,15 @@ one_report(void)
 	}
 	if (n != 0) {
 		if (!regs_read(GT_REG_POINTS, points, n * 8 + 2) || !sum_good(points, n * 8 + 2)) {
+			static unsigned dumped;
+
 			say("gt9896: the %u contacts: unreadable or bad sum\n", n);
+			/* (2026-12-06: a finger held still on veux gets these again and again; what the chip sent, to see why) */
+			if (dumped++ < 12) {
+				say("gt9896:   header %02x %02x %02x %02x %02x %02x %02x %02x; points %02x %02x %02x %02x %02x %02x %02x %02x"
+				    " sum %02x %02x\n", head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7], points[0],
+				    points[1], points[2], points[3], points[4], points[5], points[6], points[7], points[n * 8], points[n * 8 + 1]);
+			}
 			ack();
 			return -1;
 		}
@@ -495,9 +503,18 @@ reports(void)
 			int r = one_report();
 
 			if (r < 0) {
+				/*
+				 * 50 bad reports in a row: the chip reset and the reading goes on. It used to give up here for the
+				 * rest of the boot -- touch dead until a restart (2026-12-06, a long press on the lock screen).
+				 */
 				if (++bad >= 50) {
-					say("gt9896: 50 bad reports in a row: given up after %u good ones\n", good);
-					return;
+					say("gt9896: 50 bad reports in a row after %u good ones: the chip reset\n", good);
+					drive(PIN_RESET, false);
+					wait_ms(10);
+					drive(PIN_RESET, true);
+					wait_ms(150);
+					look("after 50 bad reports");
+					bad = 0;
 				}
 			} else if (r > 0) {
 				bad = 0;
