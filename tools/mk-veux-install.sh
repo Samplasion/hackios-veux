@@ -20,7 +20,7 @@ for f in hakios-kernel xnuloader/loader.efi userland/root.apfs userland/flashboo
 done
 # no loader_return_after: the kernel keeps the phone; no epoch=: the clock is what the phone's RTC says
 args="sb_delay=8 root_apfs=ufs_darwin ufs=2 $(grep -v '^#' devices/veux/metal.args | tr '\n' ' ')"
-args="$args gpu=1 metal=1 ca_metallib=sim ufs_write=1 var_hfs=ufs_darwin_data $(tr '\n' ' ' < devices/veux/soc.args) modem=1 wifi=1"
+args="$args gpu=1 metal=1 ca_metallib=sim ufs_write=1 var_hfs=ufs_darwin_data $(tr '\n' ' ' < devices/veux/soc.args) modem=1 wifi=1 battery=3"
 args=$(echo $args)
 echo "mk-veux-install.sh: ${#args} characters of arguments (with the loader's, the kernel keeps 607)"
 [ ${#args} -le 440 ] || { echo "mk-veux-install.sh: too long" >&2; exit 1; }
