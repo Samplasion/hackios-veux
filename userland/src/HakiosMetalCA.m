@@ -1526,6 +1526,8 @@ hm_ca_load(void)
  * and the varyings must be the same, or it is another program. Then the fewest inputs changed, and a flag left out (a feature the
  * program did not ask for is not fed) before a flag added. What the letters mean is read from the labels, not from a document.
  */
+static NSMutableDictionary *hm_ca_dropped_blend; /* fragment label -> @YES when hm_ca_nearest left out its programmable blend */
+
 static NSString *
 hm_ca_nearest(NSString *frag)
 {
@@ -1533,6 +1535,7 @@ hm_ca_nearest(NSString *frag)
 	static NSRegularExpression *form;
 	static NSString *const prefix = @"com.apple.coreanimation.frag.";
 	NSString *best = nil;
+	BOOL bestDroppedBlend = NO;
 	NSInteger bestCost = NSIntegerMax;
 
 	if (![frag hasPrefix:prefix]) {
@@ -1544,6 +1547,7 @@ hm_ca_nearest(NSString *frag)
 		form = [[NSRegularExpression alloc] initWithPattern:@"^(T[a-z0-9]{3})?(B[a-z]{3})?(D[a-z]{2})?(A[0-9])(S[0-9])?(L[a-z]{2})?X([a-z]*)((?:_[A-Za-z0-9]+)*)$"
 							    options:0 error:NULL];
 		told = [[NSMutableDictionary alloc] init];
+		hm_ca_dropped_blend = [[NSMutableDictionary alloc] init];
 	});
 	NSString *(^part)(NSTextCheckingResult *, NSUInteger, NSString *) = ^NSString *(NSTextCheckingResult *m, NSUInteger i, NSString *of) {
 		NSRange r = [m rangeAtIndex:i];
@@ -1628,16 +1632,43 @@ hm_ca_nearest(NSString *frag)
 		if (cost < bestCost || (cost == bestCost && [candidate compare:best] == NSOrderedAscending)) {
 			best = candidate;
 			bestCost = cost;
+			bestDroppedBlend = [part(w, 2, want) length] > 0 && [part(h, 2, have) length] == 0;
+		}
+	}
+	if (best != nil && bestDroppedBlend) {
+		@synchronized (hm_ca_dropped_blend) {
+			hm_ca_dropped_blend[frag] = @YES;
 		}
 	}
 	@synchronized (told) {
 		if (told[frag] == nil) {
 			told[frag] = @YES;
-			hm_print("CoreAnimation's %s is not in the library: %s stands in for it\n", [want UTF8String],
-				 best != nil ? [[best substringFromIndex:[prefix length]] UTF8String] : "nothing of the same kind");
+			hm_print("CoreAnimation's %s is not in the library: %s stands in for it%s\n", [want UTF8String],
+				 best != nil ? [[best substringFromIndex:[prefix length]] UTF8String] : "nothing of the same kind",
+				 best != nil && bestDroppedBlend ? " (hardware source-over blend)" : "");
 		}
 	}
 	return best;
+}
+
+/* YES when hm_ca_nearest substituted a non-blending shader for this pipeline's programmable-blend fragment stage */
+static BOOL
+hm_ca_blend_dropped(NSString *pipeline)
+{
+	if (pipeline == nil || ![pipeline hasPrefix:@"com.apple.coreanimation.draw."] || hm_ca_dropped_blend == nil) {
+		return NO;
+	}
+	NSString *spec = [pipeline substringFromIndex:[@"com.apple.coreanimation.draw." length]];
+	NSRange under = [spec rangeOfString:@"_"];
+	NSString *frag = under.location != NSNotFound ?
+		[@"com.apple.coreanimation.frag." stringByAppendingString:[spec substringFromIndex:NSMaxRange(under)]] : nil;
+
+	if (frag == nil) {
+		return NO;
+	}
+	@synchronized (hm_ca_dropped_blend) {
+		return hm_ca_dropped_blend[frag] != nil;
+	}
 }
 
 /* The module to compile for FUNCTION (of the pipeline labelled PIPELINE, vertex stage or not): its variant when
@@ -1786,26 +1817,12 @@ hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
 		label = [function label];
 	}
 	/*
-	 * A vertex function of a pipeline CoreAnimation makes at run time whose fragment function the library does not have:
-	 * the fragment stage is the nearest variant (hm_ca_nearest), which may read varyings more than the one asked for, so
-	 * the vertex stage is that variant's partner, not the one its own label names. By label, PBGRAXm_TcimBvcmA2Xhf_Icir got
-	 * VfxXh beside TcimBvcmA2Xhfcx_Icir, the link refused it ("reads varying slot 33 (VAR1), which the vertex stage does
-	 * not write") and CoreAnimation aborted the window server (veux, logs/200531-run.log).
+	 * Choose by PIPELINE before [function label]: CoreAnimation reuses a single fixed_vert_lph_spc / fixed_frag_lph_cph
+	 * object across pipelines, so its [function label] can carry an earlier pipeline's variant (e.g. VfxXh with no VAR1
+	 * when building PBGRABsovXm_TcimA2S1Xhf_Ialp or PBGRABaddXm_TcimA2Xhf_Ialp, crashing backboardd in logs/084300 and
+	 * logs/090331). Only fall back to [function label] when the pipeline itself names no variant.
 	 */
-	if (vertex && pipeline != nil && hm_ca_pipelines[pipeline] == nil && [pipeline hasPrefix:@"com.apple.coreanimation.draw."]) {
-		NSString *spec = [pipeline substringFromIndex:[@"com.apple.coreanimation.draw." length]];
-		NSRange under = [spec rangeOfString:@"_"];
-		NSString *frag = under.location != NSNotFound ?
-			[@"com.apple.coreanimation.frag." stringByAppendingString:[spec substringFromIndex:NSMaxRange(under)]] : nil;
-		NSString *near = frag != nil && hm_ca_variants[frag] == nil ? hm_ca_nearest(frag) : nil;
-
-		if (near != nil && hm_ca_frag_vert[near] != nil) {
-			label = hm_ca_frag_vert[near];
-		}
-	}
-	if (label != nil && (variant = hm_ca_variants[label]) != nil) {
-		chosen = label;
-	} else if (pipeline != nil && hm_ca_pipelines[pipeline] != nil) {
+	if (pipeline != nil && hm_ca_pipelines[pipeline] != nil) {
 		NSArray *pair = hm_ca_pipelines[pipeline];
 
 		chosen = vertex ? pair[0] : ([pair count] > 1 ? pair[1] : nil);
@@ -1827,12 +1844,27 @@ hm_bitcode_for(id function, NSString *pipeline, BOOL vertex)
 		chosen = frag == nil ? nil : (vertex ? hm_ca_frag_vert[frag] : frag);
 		variant = chosen != nil ? hm_ca_variants[chosen] : nil;
 	}
+	if (variant == nil && label != nil && (variant = hm_ca_variants[label]) != nil) {
+		chosen = label;
+	}
 	if (variant == nil || said++ < 40) {
 		hm_print("CoreAnimation's %s (label %s, pipeline %s): %s%s\n", [name UTF8String], label ? [label UTF8String] : "none",
 			 pipeline ? [pipeline UTF8String] : "none", variant ? "the variant " : "no variant: its own module",
 			 variant ? [chosen UTF8String] : "");
 	}
 	return variant != nil ? variant : own;
+}
+
+static volatile int hm_fg_compiling; /* foreground render-pipeline compiles waiting on gCompilerLock */
+
+static hakios_metal_program *
+hm_compile_fg_program(const void *vsAir, size_t vsLen, const hakios_metal_constant *vsC, unsigned vsN,
+		      const void *fsAir, size_t fsLen, const hakios_metal_constant *fsC, unsigned fsN, unsigned format)
+{
+	__atomic_fetch_add(&hm_fg_compiling, 1, __ATOMIC_ACQ_REL);
+	hakios_metal_program *p = hakios_metal_program_new_bitcode_constants(vsAir, vsLen, vsC, vsN, fsAir, fsLen, fsC, fsN, format);
+	__atomic_fetch_sub(&hm_fg_compiling, 1, __ATOMIC_ACQ_REL);
+	return p;
 }
 
 /* The same choice for UniXNU's Metal on Vulkan (metal_m2v=1), whose functions are its own objects: by the function's name,
@@ -3458,9 +3490,8 @@ hm_describe_function(id f)
 
 		double t0 = hm_now();
 
-		program = hakios_metal_program_new_bitcode_constants([vsAir bytes], [vsAir length], vsConstants, vsCount, fsAir != nil ? [fsAir bytes] : NULL,
-								     fsAir != nil ? [fsAir length] : 0,
-								     fsConstants, fsCount, format);
+		program = hm_compile_fg_program([vsAir bytes], [vsAir length], vsConstants, vsCount, fsAir != nil ? [fsAir bytes] : NULL,
+						fsAir != nil ? [fsAir length] : 0, fsConstants, fsCount, format);
 		if (vs == hm_ca_twin([descriptor vertexFunction])) {
 			/* the general twins' compile time and the fragment values they were given, by ca_generic's indices */
 			char list[1024];
@@ -3511,10 +3542,27 @@ hm_describe_function(id f)
 	}
 	{
 		MTLRenderPipelineColorAttachmentDescriptor *c0 = [[descriptor colorAttachments] objectAtIndexedSubscript:0];
+		BOOL blendOn = [c0 isBlendingEnabled];
+		unsigned rgbOp = (unsigned)[c0 rgbBlendOperation], alphaOp = (unsigned)[c0 alphaBlendOperation];
+		unsigned srcRGB = (unsigned)[c0 sourceRGBBlendFactor], dstRGB = (unsigned)[c0 destinationRGBBlendFactor];
+		unsigned srcA = (unsigned)[c0 sourceAlphaBlendFactor], dstA = (unsigned)[c0 destinationAlphaBlendFactor];
 
-		hakios_metal_program_set_blend(program, [c0 isBlendingEnabled] ? 1 : 0, (unsigned)[c0 rgbBlendOperation], (unsigned)[c0 alphaBlendOperation],
-					       (unsigned)[c0 sourceRGBBlendFactor], (unsigned)[c0 destinationRGBBlendFactor],
-					       (unsigned)[c0 sourceAlphaBlendFactor], (unsigned)[c0 destinationAlphaBlendFactor], (unsigned)[c0 writeMask]);
+		if (!blendOn && hm_ca_blend_dropped([descriptor label])) {
+			/*
+			 * hm_ca_nearest left out a programmable blend (Bdso, Bvds, Bvcm: framebuffer fetch, hardware
+			 * blend off on the pipeline). The non-blending stand-in outputs premultiplied RGBA (0 outside
+			 * the circle/glyph); without hardware source-over blending it clobbers the background to black
+			 * (square lock screen camera button, flashing Control Center toggles).
+			 */
+			blendOn = YES;
+			rgbOp = MTLBlendOperationAdd;
+			alphaOp = MTLBlendOperationAdd;
+			srcRGB = MTLBlendFactorOne;
+			dstRGB = MTLBlendFactorOneMinusSourceAlpha;
+			srcA = MTLBlendFactorOne;
+			dstA = MTLBlendFactorOneMinusSourceAlpha;
+		}
+		hakios_metal_program_set_blend(program, blendOn ? 1 : 0, rgbOp, alphaOp, srcRGB, dstRGB, srcA, dstA, (unsigned)[c0 writeMask]);
 		for (unsigned i = 1; i < 8; i++) {
 			MTLRenderPipelineColorAttachmentDescriptor *c = [[descriptor colorAttachments] objectAtIndexedSubscript:i];
 
@@ -7746,21 +7794,36 @@ hm_spec_off(void)
 	@synchronized(self) {
 		id have = [_specialised objectForKey:key];
 
-		if ([have isKindOfClass:[NSValue class]]) {
+		if ([have isKindOfClass:[NSNumber class]]) {
+			/* Wait for 4 hits before compiling: per-frame animated blur/filter buffers change every frame and
+			 * otherwise queue dozens of 1 s compiles that hog gCompilerLock and freeze unlock/CC for 5+ s. */
+			unsigned hits = [(NSNumber *)have unsignedIntValue] + 1;
+
+			if (hits >= 4) {
+				[_specialised setObject:[NSNull null] forKey:key];
+				start = YES;
+			} else {
+				[_specialised setObject:@(hits) forKey:key];
+			}
+		} else if ([have isKindOfClass:[NSValue class]]) {
 			found = (hakios_metal_program *)[have pointerValue];
-		} else if (have == nil && [_specialised count] < 64) {
-			[_specialised setObject:[NSNull null] forKey:key];
-			start = YES;
+		} else if (have == nil && [_specialised count] < 256) {
+			[_specialised setObject:@(1) forKey:key];
 		}
 	}
 	if (start) {
 		dispatch_once(&once, ^{
-			compiling = dispatch_queue_create("hakios.metal.specialise", DISPATCH_QUEUE_SERIAL);
+			dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0);
+
+			compiling = dispatch_queue_create("hakios.metal.specialise", attr);
 		});
 		[self retain];
 		dispatch_async(compiling, ^{
 			struct timespec t0, t1;
 
+			while (__atomic_load_n(&hm_fg_compiling, __ATOMIC_ACQUIRE) > 0) {
+				usleep(20000);
+			}
 			clock_gettime(CLOCK_MONOTONIC, &t0);
 			hakios_metal_program *p = hakios_metal_program_specialize(_program, [_fsAir bytes], [_fsAir length], _fsConstants, _fsConstantCount,
 										 (unsigned)_specBinding, [key bytes], [key length]);

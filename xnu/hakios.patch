@@ -2393,7 +2393,7 @@ index 94e91306b143..0ec1323086b7 100644
  #endif
  
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
-index e76e7e70ab9c..828a51171c7e 100644
+index e76e7e70ab9c..f331808fcde0 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
 @@ -734,6 +734,9 @@ ml_get_machine_mem(void)
@@ -2416,7 +2416,7 @@ index e76e7e70ab9c..828a51171c7e 100644
  	while (1) {
  		;
  	}
-@@ -932,6 +938,99 @@ ml_read_chip_revision(unsigned int *rev __unused)
+@@ -932,6 +938,117 @@ ml_read_chip_revision(unsigned int *rev __unused)
  #endif
  }
  
@@ -2440,9 +2440,24 @@ index e76e7e70ab9c..828a51171c7e 100644
 +{
 +	bool taken[MAX_CPUS] = { false };
 +
++	int fast_cpus[MAX_CPUS];
++	int fast_count = 0;
++
 +	for (int i = 0; i < MAX_CPUS; i++) {
 +		ml_slow_core_partner[i] = -1;
 +	}
++	/* Collect fast cores (non-boot first, boot core last) for wrap-around when small cores outnumber big cores (e.g. 2+6). */
++	for (int j = (int)topology_info.num_cpus - 1; j >= 0; j--) {
++		if (topology_info.cpus[j].l2_access_penalty == 0 && &topology_info.cpus[j] != topology_info.boot_cpu) {
++			fast_cpus[fast_count++] = j;
++		}
++	}
++	for (int j = (int)topology_info.num_cpus - 1; j >= 0; j--) {
++		if (topology_info.cpus[j].l2_access_penalty == 0 && &topology_info.cpus[j] == topology_info.boot_cpu) {
++			fast_cpus[fast_count++] = j;
++		}
++	}
++	int wrap = 0;
 +	for (int i = 0; i < (int)topology_info.num_cpus; i++) {
 +		int partner = -1;
 +
@@ -2466,6 +2481,9 @@ index e76e7e70ab9c..828a51171c7e 100644
 +		if (partner >= 0) {
 +			taken[partner] = true;
 +			ml_slow_core_partner[i] = partner;
++		} else if (small_cores_apart >= 2 && fast_count > 0) {
++			/* More small cores than big cores (SM6375: 6 A55 + 2 A78): share big-core partners so all small cores leave primary_map. */
++			ml_slow_core_partner[i] = fast_cpus[wrap++ % fast_count];
 +		}
 +	}
 +}
@@ -2516,7 +2534,7 @@ index e76e7e70ab9c..828a51171c7e 100644
  void
  ml_parse_cpu_topology(void)
  {
-@@ -945,6 +1044,7 @@ ml_parse_cpu_topology(void)
+@@ -945,6 +1062,7 @@ ml_parse_cpu_topology(void)
  	int64_t cluster_max_cpu_phys_id[MAX_CPU_CLUSTER_PHY_ID + 1];
  	const boolean_t cpus_boot_arg_present = PE_parse_boot_argn("cpus", &cpu_boot_arg, sizeof(cpu_boot_arg));
  	const boolean_t cpumask_boot_arg_present = PE_parse_boot_argn("cpumask", &cpumask_boot_arg, sizeof(cpumask_boot_arg));
@@ -2524,7 +2542,7 @@ index e76e7e70ab9c..828a51171c7e 100644
  
  	// The cpus=N and cpumask=N boot args cannot be used simultaneously. Flag this
  	// so that we trigger a panic later in the boot process, once serial is enabled.
-@@ -1005,6 +1105,20 @@ ml_parse_cpu_topology(void)
+@@ -1005,6 +1123,20 @@ ml_parse_cpu_topology(void)
  		cpu->phys_id = (uint32_t)ml_readprop(child, "reg", ML_READPROP_MANDATORY);
  
  		cpu->l2_access_penalty = (uint32_t)ml_readprop(child, "l2-access-penalty", 0);
@@ -2545,7 +2563,7 @@ index e76e7e70ab9c..828a51171c7e 100644
  		cpu->l2_cache_size = (uint32_t)ml_readprop(child, "l2-cache-size", 0);
  		cpu->l2_cache_id = (uint32_t)ml_readprop(child, "l2-cache-id", 0);
  		cpu->l3_cache_size = (uint32_t)ml_readprop(child, "l3-cache-size", 0);
-@@ -1107,6 +1221,7 @@ ml_parse_cpu_topology(void)
+@@ -1107,6 +1239,7 @@ ml_parse_cpu_topology(void)
  	cluster_offsets[0] = 0;
  #endif
  	assert(topology_info.boot_cpu != NULL);
@@ -2553,7 +2571,7 @@ index e76e7e70ab9c..828a51171c7e 100644
  	ml_read_chip_revision(&topology_info.chip_revision);
  
  	/*
-@@ -1427,17 +1542,15 @@ ml_processor_register(ml_processor_info_t *in_processor_info,
+@@ -1427,17 +1560,15 @@ ml_processor_register(ml_processor_info_t *in_processor_info,
  	processor_t processor = PERCPU_GET_RELATIVE(processor, cpu_data, this_cpu_datap);
  	if (!is_boot_cpu) {
  		processor_init(processor, this_cpu_datap->cpu_number, pset);
@@ -2579,7 +2597,7 @@ index e76e7e70ab9c..828a51171c7e 100644
  
  	*processor_out = processor;
  	*ipi_handler_out = cpu_signal_handler;
-@@ -2237,8 +2350,16 @@ _enable_virtual_timer(void)
+@@ -2237,8 +2368,16 @@ _enable_virtual_timer(void)
  	uint64_t cntvctl = CNTV_CTL_EL0_ENABLE; /* One wants to use 32 bits, but "mrs" prefers it this way */
  
  	__builtin_arm_wsr64("CNTV_CTL_EL0", cntvctl);
@@ -3105,6 +3123,30 @@ index 4fb223ee9788..df563bc04910 100644
  
  #pragma mark - implementation details
  
+diff --git a/osfmk/kern/processor.c b/osfmk/kern/processor.c
+index aad9f3b7bafe..4a248498188a 100644
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -323,14 +323,16 @@ processor_set_primary(
+ 	/* Re-adjust primary point for this (possibly) secondary processor */
+ 	processor->processor_primary = primary;
+ 
+-	assert(primary->processor_secondary == NULL || primary->processor_secondary == processor);
++	assert(sched_slow_secondaries || primary->processor_secondary == NULL || primary->processor_secondary == processor);
+ 	if (primary != processor) {
+ 		/* Link primary to secondary, assumes a 2-way SMT model
+ 		 * We'll need to move to a queue if any future architecture
+-		 * requires otherwise.
++		 * requires otherwise. (With sched_slow_secondaries, multiple slow cores share a primary.)
+ 		 */
+ 		assert(processor->processor_secondary == NULL);
+-		primary->processor_secondary = processor;
++		if (primary->processor_secondary == NULL) {
++			primary->processor_secondary = processor;
++		}
+ 		/* Mark both processors as SMT siblings */
+ 		primary->is_SMT = TRUE;
+ 		processor->is_SMT = TRUE;
 diff --git a/osfmk/kern/sched.h b/osfmk/kern/sched.h
 index a5f68ade084b..9741eb1b3ecd 100644
 --- a/osfmk/kern/sched.h

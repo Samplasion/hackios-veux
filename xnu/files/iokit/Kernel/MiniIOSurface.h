@@ -105,8 +105,10 @@ class MiniIOSurface : public OSObject
 public:
 	uint32_t                        sid;
 	uint32_t                        holders;        /* clients, send rights, kernel users */
-	IOBufferMemoryDescriptor *      memory;         /* one page of shared state, then the pixels */
+	IOMemoryDescriptor *            memory;         /* one page of shared state, then the pixels */
 	uint8_t *                       kbase;          /* the same, in the kernel */
+	uint64_t                        scanoutPhys;    /* <4 GB contiguous physical base for DPU direct scanout (0: ordinary) */
+	volatile int32_t                shownReading;   /* display controller currently scanning/pending this surface */
 	/*
 	 * ... unless the surface was made around memory its maker has already (IOSurfaceAddress):
 	 * then the pixels are that memory, held in place and seen from the kernel as well, and
@@ -165,6 +167,9 @@ void            MiniIOSurfaceCost(uint32_t * made, uint64_t * making, uint32_t *
 void            MiniIOSurfaceClearKept(void);
 /* Wait, for so many milliseconds at most, until the GPU is done with a surface's pixels (hakios.gpu.cpp). */
 bool            MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds);
+/* Reserve contiguous <4 GB scanout slots for backboardd's display surfaces (ported from hakios-xnu-kernel common 8aa0667c). */
+unsigned        MiniIOSurfaceSetScanout(uint32_t width, uint32_t height, uint64_t gapStart, uint64_t gapEnd);
+uint64_t        MiniIOSurfaceScanoutAddress(MiniIOSurface * surface);
 MiniIOSurface * MiniIOSurfaceCreateSimple(uint32_t width, uint32_t height, uint32_t pixelFormat);
 void            MiniIOSurfaceDrop(MiniIOSurface * surface);
 /* A Mach send right for the surface in the task (what IOSurfaceCreateMachPort gives); 0 on failure. */

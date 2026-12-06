@@ -356,8 +356,38 @@ Differences that need porting work:
          the glyph's bounds (the square, the rectangles). `TcimBdsoA2Xhf_Icir` got `_Ialp`, which samples texture 3
          that CoreAnimation does not bind for an analytic circle: no circle. `hm_ca_nearest` now never swaps an
          analytic input (`Icir`, `Isqr`, `Isup`) for a sampled one, may leave the blend out (`TcimA2Xhf_Icir`), and
-         lets `Tvdk`/`Tvlt` and `Timg`/`Tcim` stand in for each other (the tint lost, the shape kept). Built, not
-         run yet.
+         lets `Tvdk`/`Tvlt` and `Timg`/`Tcim` stand in for each other (the tint lost, the shape kept).
+        - Follow-up Metal & display runs (2026-12-06, `logs/084300-run.log` through `logs/100150-run.log`):
+          - Control Center icons fixed (`084300`), but dropping `Bdso`/`Bvds`/`Bvcm` on unblended pipelines turned the
+            lock screen camera button into a black square; enabling hardware premultiplied source-over blending when
+            `hm_ca_nearest` drops a programmable blend fixed it (`090331`, user verified).
+          - `backboardd` resprings on `PBGRABaddXm_TcimA2Xhf_Ialp` / `PBGRABsovXm_TcimA2S1Xhf_Ialp` (`VAR1` mismatch)
+            came from `hm_bitcode_for` preferring stale `[function label]` over the pipeline lookup; checking
+            `hm_ca_pipelines` first eliminated `backboardd` crashes across full 240 s runs (`092812`, `094942`, `100150`).
+          - ~5 s freezes on unlock and Control Center pull-down came from ~60 transient `hakios_metal_program_specialize()`
+            compiles starving foreground compiles on `gCompilerLock`; gating specialization on 4 hits per 52-byte buffer-0
+            key on a background queue yielding to foreground compiles (`hm_fg_compiling`) cut worst commit stalls from
+            5342 ms to 414 ms (`092812`, user verified).
+          - `fb_measure=1` confirmed the panel refreshes at ~118 Hz (120 Hz, `084300`). `fb_dpu=1` confirmed `VIG0`
+            (`0x5e05000`, `CTL_FLUSH` bit 0) fetches `0x85200000` (`090331`).
+          - Ported DPU page flipping (`fb_flip=1`) and zero-copy QSEED3Lite scanout (`fb_scanout=1`) from upstream
+            `oosexgang/hakios-xnu-kernel` `common` (`8aa0667c`), adapted for SM6375 / DPU 6.9 (`CTL_INTF_FLUSH` `0x110`
+            bit 1 for `INTF_1`, underrun `MDP_TOP + 0x14` bit 26, carving below-4 GB flip and scanout buffers from the
+            56 MB static gap `0xf8804000..0xfc000000` before resident `RAMDisk`). Verified 3 flip buffers (`0x85200000`,
+            `0xf8804000`, `0xf9204000`), 3 scanout slots (`0xf9c04000`, `0xfa704000`, `0xfb204000`), 0 underruns, 0 late
+            flushes, and VIG0 QSEED3Lite scaling `1125x2436 -> 1080x2400` (`092812`, `094942`). `defaultSurface()` now
+            also claims a scanout slot and `scanoutOf()` falls back cleanly when software dimming (`gBrightness < 100`)
+            is active, eliminating alternating brightness flicker (`100150`, user verified).
+          - With `metal_gmem_draws=10`, blur corruption flickered in folders and Control Center (`092812`); adding
+            `metal_gmem_off=4` (`fbReadOrdered=false`, full GMEM fetch barrier before every framebuffer-fetch draw)
+            eliminated CC/folder blur corruption with no GPU time regression (`094942`, `100150`, user verified).
+          - SM6375 big/little scheduler fix (`osfmk/arm64/machine_routines.c`, `osfmk/kern/processor.c`):
+            `ml_choose_slow_core_partners()` previously paired at most one small core per big core, leaving 4 of SM6375's
+            6 Cortex-A55 cores (`cpu4`–`cpu7`) in `primary_map` as fake big cores. Wrapping small cores across the 2
+            Cortex-A78 cores under `sched_slow_secondaries` demoted all online A55s (`cpu2`–`cpu6`), raising
+            `backboardd`'s A78 draw share from ~50% to 83–87% and dropping average draw encoding from 133 us to 79 us
+            (`100150`). Added `fb_flip=1`, `fb_scanout=1`, `metal_gmem_draws=10`, and `metal_gmem_off=4` to
+            `devices/veux/metal.args`.
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does

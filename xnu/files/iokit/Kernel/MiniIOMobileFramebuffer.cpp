@@ -291,28 +291,32 @@ static inline uint32_t refreshHz(void);
 static TUNABLE(uint64_t, gIntfPhysical, "fb_intf", 0);
 
 /*
- * Boot-arg fb2_pa=PHYSICAL: a second frame the loader kept for the panel below 4 GB (the pipe's address is 32-bit).
- * It is inside the kernel's static region, so nothing else allocates it; the driver maps it write-combined, as the
- * text console maps the boot framebuffer, and the panel is given one buffer or the other in the blanking.
- * fb_flip=1 turns it on. Off: frames are drawn into the buffer the panel scans, behind the scan (fb_beam), which is
- * slower but shows every frame whole; the flip is still being worked out (flashes and a DPU underrun when it commits
- * a frame that is not complete).
+ * Boot-arg fb_flip=1: double/triple-buffered DPU page flipping (ported from upstream hakios-xnu-kernel common 8aa0667c,
+ * adapted for veux / SM6375 DPU 6.9). Frames are drawn into a write-combined <4 GB buffer the panel is not reading,
+ * then shown by changing the active SSPP pipe's SRC0_ADDR and flushing CTL_INTF_FLUSH + CTL_FLUSH (without CTL_START).
+ * Underruns on INTF_1 (MDP_SSPP_TOP0_INTR bit 26 on DPU 6.9) in the first 30 flips automatically undo flipping back to
+ * the firmware's framebuffer.
  */
 static TUNABLE(uint64_t, gSecondPhysical, "fb2_pa", 0);
-static TUNABLE(uint32_t, gFlip, "fb_flip", 0);
+static TUNABLE(uint32_t, gFlip, "fb_flip", 1);
+#define FLIP_BUFFERS            3
+#define FLIP_NONE               (~0u)
 
 /*
  * Boot-arg fb_dpu=1: a read-only look at the layer registers of the display controller, to see whether a second
  * buffer and a flip are within reach (the panel then reads one buffer while the next frame is written to the other).
- * Offsets from this phone's device tree (sde-sspp-off, sde-mixer-off, sde-dspp-off); MDSS itself at fb_intf's block.
- * The pipe that scans the boot framebuffer is found by its stride, or by its address matching the framebuffer's. Reads
- * only, once, five seconds after the driver starts.
+ * Offsets from veux.dts / Linux dpu_6_9_sm6375.h (SM6375 / DPU 6.9).
  */
 static TUNABLE(uint32_t, gDpuProbe, "fb_dpu", 0);
+static TUNABLE(uint32_t, gScanout, "fb_scanout", 1);
 #define MDSS_MDP_PHYSICAL       0x5e00000UL
 #define MDSS_MDP_SIZE           0x8f030UL
-#define SSPP_VIG_OFF            0x5000                  /* sde-sspp-off, from MDSS: the device tree's offsets are */
-#define SSPP_DMA_OFF            0x25000                 /* ... absolute, as fb_intf (sde-intf-off 0x6b800) shows */
+#define MDP_TOP_OFF             0x1000                  /* qcom,sde-off */
+#define MDP_INTR_STATUS         0x014                   /* dpu_hwio.h: MDP_SSPP_TOP0_INTR */
+#define MDP_INTR_CLEAR          0x018
+#define MDP_INTR_INTF1_UNDERRUN (1u << 26)              /* dpu_6_9_sm6375.h: INTF_1 underrun */
+#define SSPP_VIG_OFF            0x5000                  /* qcom,sde-sspp-off[0]: VIG0 (CTL_FLUSH bit 0) */
+#define SSPP_DMA_OFF            0x25000                 /* qcom,sde-sspp-off[1]: DMA0 (CTL_FLUSH bit 11) */
 #define MIXER_OFF               0x45000
 #define SSPP_SRC_SIZE           0x00
 #define SSPP_SRC_XY             0x08
@@ -321,10 +325,25 @@ static TUNABLE(uint32_t, gDpuProbe, "fb_dpu", 0);
 #define SSPP_SRC_FORMAT         0x30
 #define SSPP_SRC_OP_MODE        0x38
 #define SSPP_FETCH_CONFIG       0x48
+#define SSPP_SW_PIX_EXT         0x100                   /* C0, C1C2, C3 at 0x10 apart: LR, TB, REQ_PIXELS */
+#define QSEED                   0xa00                   /* SM6375 QSEED3Lite (qcom,sde-sspp-qseed-off = 0xa00, ver 0x3000) */
+#define QSEED_OP_MODE           (QSEED + 0x04)
+#define QSEED_PHASE_STEP_Y_H    (QSEED + 0x10)
+#define QSEED_PHASE_STEP_Y_V    (QSEED + 0x14)
+#define QSEED_PHASE_STEP_UV_H   (QSEED + 0x18)
+#define QSEED_PHASE_STEP_UV_V   (QSEED + 0x1c)
+#define QSEED_PRELOAD           (QSEED + 0x20)
+#define QSEED_SRC_SIZE_Y_RGB_A  (QSEED + 0x40)
+#define QSEED_SRC_SIZE_UV       (QSEED + 0x44)
+#define QSEED_DST_SIZE          (QSEED + 0x48)
+#define QSEED_PHASE_INIT_Y_H    (QSEED + 0x90)          /* ... Y_V, UV_H, UV_V after it */
 #define LM_OUT_SIZE             0x04
-#define CTL_OFF                 0x2000                  /* sde-ctl-off */
+#define CTL_OFF                 0x2000                  /* qcom,sde-ctl-off: CTL_0 */
 #define CTL_FLUSH               0x18
 #define CTL_START               0x1c
+#define CTL_INTF_FLUSH          0x110                   /* DPU 5+/6.9 active CTL interface flush */
+#define CTL_FLUSH_INTF          (1u << 31)              /* dpu_hw_ctl.c: INTF_IDX */
+#define CTL_INTF_INDEX          1u                      /* INTF_1 (0x6b800) on veux / SM6375 */
 
 static vm_offset_t
 panelInterface(void)
@@ -405,8 +424,18 @@ public:
 	uint8_t *       fBase;                  /* the boot framebuffer: the panel */
 	uint8_t *       fDraw;                  /* where the next frame is drawn: the buffer the panel is not reading */
 	uint64_t        fBasePhys, fDrawPhys;   /* ... their physical addresses (the pipe reads by physical address) */
-	IOBufferMemoryDescriptor * fBackMemory; /* ... one physically contiguous frame, below 4 GB for the pipe's 32-bit address */
-	vm_offset_t     fSspp, fCtl;            /* the pipe that scans the panel, and the control block that latches it */
+	IOBufferMemoryDescriptor * fFlipMemory[FLIP_BUFFERS]; /* physically contiguous <4 GB WC flip buffers */
+	uint8_t *       fFlipVirt[FLIP_BUFFERS];
+	uint64_t        fFlipPhys[FLIP_BUFFERS];
+	unsigned        fFlipCount, fFront, fPending;
+	uint32_t        fFlipBit, fFlipChecks;
+	MiniIOSurface * fFrontSurface, * fPendingSurface;
+	uint32_t        fPipeSaved[13];
+	uint32_t        fScaledW, fScaledH, fScaledStride;
+	bool            fScanoutOK, fPipeScaled, fLastScanned;
+	uint32_t        fStatFlips, fStatScanned, fStatFlushLate, fStatUnderruns, fStatSettleZero;
+	uint64_t        fStatSettleWaitUs;
+	volatile uint32_t * fPipeRegs, * fCtlRegs, * fMdpTopRegs; /* active SSPP pipe, CTL_0, MDP TOP */
 	uint32_t        fPanelWidth, fPanelHeight, fRowBytes;
 	uint32_t        fWidth, fHeight;        /* the display as user space sees it */
 	MiniIOSurface * fDefaultSurface;
@@ -490,7 +519,14 @@ public:
 	MiniIOSurface * defaultSurface(void);
 	void present(const uint8_t * swap);
 	void show(const uint8_t * swap, MiniIOSurface ** surfaces);
-	void flip(void);
+	void flipStart(void);
+	void flipSettle(void);
+	unsigned flipBack(void);
+	void flipShow(unsigned buffer);
+	void pipeScaled(MiniIOSurface * s);
+	void pipeUnscaled(void);
+	void flipShowSurface(MiniIOSurface * s, uint64_t address);
+	MiniIOSurface * scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, uint64_t * address);
 	void settle(const uint8_t * swap, MiniIOSurface ** surfaces);
 	bool fSettling;                 /* drawing the last frame again, filtered (fb_filter=2) */
 	bool fFilterFrame;              /* this frame came slowly: filtered as it is (fb_filter=2) */
@@ -704,33 +740,20 @@ IOMobileFramebuffer::start(IOService * provider)
 	fDiffLeft = fDiffTop = ~0u;
 	IOLog("MiniIOMobileFramebuffer: display %ux%u on a panel of %ux%u (%u bytes per row)\n", fWidth, fHeight,
 	    fPanelWidth, fPanelHeight, fRowBytes);
-	/*
-	 * A second frame, so that one is drawn while the panel reads the other: the pipe that scans the panel is given
-	 * the other's address in the blanking before a scan, and the frame on the panel is then always whole (with one
-	 * buffer the frame is written behind the scan, and a row written too late waits for the next frame to be fixed).
-	 * The pipe reads by physical address (fb_dpu showed the boot framebuffer's), so the loader keeps it below 4 GB;
-	 * it is mapped write-combined, as the text console maps the boot framebuffer (the pipe reads memory, and a
-	 * mapping through the kernel's cacheable view of it stalled the presentation after a few frames).
-	 */
 	fDraw = fBase;
-	fBasePhys = fDrawPhys = (uint64_t) vinfo.v_physaddr;
-	fBackMemory = NULL;
-	fSspp = ml_io_map(MDSS_MDP_PHYSICAL, MDSS_MDP_SIZE);
-	fCtl = fSspp != 0 ? fSspp + CTL_OFF : 0;
-	if (gFlip && gSecondPhysical != 0) {
-		vm_size_t bytes = round_page((vm_size_t) fPanelHeight * fRowBytes);
-		vm_offset_t virt = ml_io_map_unmappable((vm_offset_t) gSecondPhysical, bytes, VM_WIMG_WCOMB);
-
-		if (virt != 0) {
-			fDraw = (uint8_t *) virt;
-			fDrawPhys = gSecondPhysical;
-		}
-	}
-	hakios_tl("fb: second frame %s at pa %#llx; mdss %#llx\n", fDraw != fBase ? "made" : "NOT made",
-	    fDraw != fBase ? fDrawPhys : 0ull, (uint64_t) fSspp);
-	if (fDraw == fBase) {
-		IOLog("MiniIOMobileFramebuffer: no second frame for the panel: frames are drawn where they are shown\n");
-	}
+	fBasePhys = fDrawPhys = vinfo.v_physaddr != 0 ? (uint64_t) vinfo.v_physaddr : kvtophys((vm_offset_t) fBase);
+	bzero(fFlipMemory, sizeof(fFlipMemory));
+	bzero(fFlipVirt, sizeof(fFlipVirt));
+	bzero(fFlipPhys, sizeof(fFlipPhys));
+	fFlipCount = 0;
+	fFront = 0;
+	fPending = FLIP_NONE;
+	fFlipBit = 0;
+	fFlipChecks = 0;
+	fStatFlips = fStatFlushLate = fStatUnderruns = fStatSettleZero = 0;
+	fStatSettleWaitUs = 0;
+	fPipeRegs = fCtlRegs = fMdpTopRegs = NULL;
+	flipStart();
 
 	if (gRecSeconds != 0) {
 		/* one piece of physical memory: the loader will send it over USB as it lies */
@@ -1335,8 +1358,8 @@ IOMobileFramebuffer::drawLayer(MiniIOSurface * s, const int32_t * src, const int
 	job.ry1 = py1 > (int32_t) fPanelHeight ? (int32_t) fPanelHeight : py1;
 	job.filter = filter;
 	job.unscaled = px1 - px0 == sw && py1 - py0 == sh && px0 >= 0 && (uint32_t) px1 <= fPanelWidth;
-	/* with a second buffer the rows are written where the panel is not reading: no scan to keep behind */
-	job.scan = fDraw != fBase ? 0 : (fSettling ? 0 : fBeamScan);
+	/* with flipping the rows are written where the panel is not reading: no scan to keep behind */
+	job.scan = fFlipCount >= 2 ? 0 : (fSettling ? 0 : fBeamScan);
 	if (fThreads <= 1 || fDiff || fHelpersStarted + 1 < fThreads) {
 		drawRows(&job, job.ry0, job.ry1, fBlendRow);
 		return;
@@ -1469,6 +1492,18 @@ IOMobileFramebuffer::presenter(void)
 			uint64_t deadline;
 
 			if (!unsettled) {
+				if (fFlipCount >= 2 && (fPending != FLIP_NONE || fPendingSurface != NULL)) {
+					clock_interval_to_deadline(12, kMillisecondScale, &deadline);
+					if (IOLockSleepDeadline(fSwapLock, fSwap, deadline, THREAD_UNINT) == THREAD_TIMED_OUT &&
+					    fSwapsWaiting == 0) {
+						IOLockUnlock(fSwapLock);
+						IOLockLock(fLock);
+						flipSettle();
+						IOLockUnlock(fLock);
+						IOLockLock(fSwapLock);
+					}
+					continue;
+				}
 				IOLockSleep(fSwapLock, fSwap, THREAD_UNINT);
 				continue;
 			}
@@ -1531,7 +1566,7 @@ IOMobileFramebuffer::presenter(void)
 			show(swap, surfaces);
 			lastFrame = mach_absolute_time();
 		}
-		unsettled = gFilter == 2 && !fFilterFrame;
+		unsettled = gFilter == 2 && !fFilterFrame && !fLastScanned;
 		/*
 		 * The surfaces are let go of as soon as their pixels are in the panel's memory, not when the next frame comes:
 		 * held, they were in use to CoreAnimation, which had no surface to draw the next frame into while that one
@@ -1549,42 +1584,362 @@ IOMobileFramebuffer::presenter(void)
 }
 
 /*
- * The frame just drawn into fDraw, on the panel from its next scan on: the pipe's source address is changed in the
- * blanking before a scan (or at once, if one is not being read), and the control block is told to latch it there.
- * Then the two buffers change places: what the panel read is where the next frame is drawn.
+ * Flipping setup (fb_flip=1): probe VIG0 and DMA0, confirm which pipe fetches the firmware's framebuffer, allocate up to
+ * FLIP_BUFFERS physically contiguous write-combined buffers below 4 GB, and prepare DPU 6.9 CTL/underrun registers.
+ * Ported from upstream hakios-xnu-kernel common (8aa0667c), adapted for SM6375 / DPU 6.9.
  */
 void
-IOMobileFramebuffer::flip(void)
+IOMobileFramebuffer::flipStart(void)
 {
-	if (fDraw == fBase || fSspp == 0 || fCtl == 0) {
+	if (!gFlip) {
+		IOLog("MiniIOMobileFramebuffer: flipping off (fb_flip=0): frames drawn where shown\n");
 		return;
 	}
-	if (fBeamIntf != 0 && fBeamLines > fPanelHeight) {
-		/* the device tree's line counter starts at the blanking: the active rows are the last fPanelHeight lines */
-		uint32_t line = *(volatile uint32_t *)(fBeamIntf + INTF_LINE_COUNT);
-		uint32_t blank = fBeamLines - fPanelHeight;
+	vm_offset_t mdss = ml_io_map(MDSS_MDP_PHYSICAL, MDSS_MDP_SIZE);
+	if (mdss == 0 || fBasePhys == 0) {
+		IOLog("MiniIOMobileFramebuffer: flipping: could not map MDSS or no framebuffer pa (%#llx): off\n",
+		    (unsigned long long) fBasePhys);
+		return;
+	}
+	struct {
+		const char * name;
+		uint32_t off;
+		uint32_t flushBit;
+	} pipes[] = {
+		{ "vig0", SSPP_VIG_OFF, 0u },
+		{ "dma0", SSPP_DMA_OFF, 11u },
+	};
+	const char * matchedName = NULL;
+	for (unsigned i = 0; i < sizeof(pipes) / sizeof(pipes[0]); i++) {
+		volatile uint32_t * p = (volatile uint32_t *) (mdss + pipes[i].off);
+		uint32_t addr = p[SSPP_SRC0_ADDR / 4];
 
-		if (line >= blank && line < fBeamLines) {
-			uint64_t now = mach_absolute_time();
-			uint64_t at = now - fBeamPeriod * line / fBeamLines + fBeamPeriod;
+		hakios_tl("fb_flip: probe %s (mdss+%#x): addr %#x stride %#x size %#x xy %#x fmt %#x op %#x (%s panel %#llx)\n",
+		    pipes[i].name, pipes[i].off, addr, p[SSPP_SRC0_STRIDE / 4], p[SSPP_SRC_SIZE / 4], p[SSPP_SRC_XY / 4],
+		    p[SSPP_SRC_FORMAT / 4], p[SSPP_SRC_OP_MODE / 4], addr == (uint32_t) fBasePhys ? "MATCHES" : "not",
+		    (unsigned long long) fBasePhys);
+		if (fPipeRegs == NULL && addr == (uint32_t) fBasePhys) {
+			fPipeRegs = p;
+			fFlipBit = pipes[i].flushBit;
+			matchedName = pipes[i].name;
+		}
+	}
+	if (fPipeRegs == NULL) {
+		IOLog("MiniIOMobileFramebuffer: flipping: no pipe fetches %#llx: off\n", (unsigned long long) fBasePhys);
+		return;
+	}
+	fCtlRegs = (volatile uint32_t *) (mdss + CTL_OFF);
+	fMdpTopRegs = (volatile uint32_t *) (mdss + MDP_TOP_OFF);
+	fFlipPhys[0] = fBasePhys;
+	fFlipVirt[0] = fBase;
 
-			if (at > now) {
-				clock_delay_until(at);
+	size_t frame = ((size_t) fPanelHeight * fRowBytes + 0xfffff) & ~(size_t) 0xfffff;
+	/* Find the end of the loader's static gap above fb2_pa (below resident RAMDisk at 0xfc000000) so we can carve
+	 * both extra buffers below 4 GB when the kernel VM starts above 4 GB (RAM-boot mode). */
+	uint64_t gapEnd = 0;
+	if (gSecondPhysical != 0) {
+		IORegistryEntry * memmap = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
+		OSData * rd0 = memmap != NULL ? OSDynamicCast(OSData, memmap->getProperty("RAMDisk")) : NULL;
+		if (rd0 != NULL && rd0->getLength() >= sizeof(uint64_t)) {
+			uint64_t rd0Base = *(const uint64_t *) rd0->getBytesNoCopy();
+			if (rd0Base > gSecondPhysical && rd0Base <= 0x100000000ULL) {
+				gapEnd = rd0Base;
+			}
+		}
+		if (memmap != NULL) {
+			memmap->release();
+		}
+		if (gapEnd == 0 && gSecondPhysical + 0x1000000ULL <= 0x100000000ULL) {
+			gapEnd = gSecondPhysical + 0x1000000ULL;
+		}
+	}
+	uint64_t gapNext = gSecondPhysical;
+	unsigned count = 1;
+	for (unsigned i = 1; i < FLIP_BUFFERS; i++) {
+		IOBufferMemoryDescriptor * mem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
+		    kIODirectionInOut | kIOMemoryPhysicallyContiguous | kIOMapWriteCombineCache, frame, 0x00000000fffff000ULL);
+		uint64_t phys = mem != NULL ? mem->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0;
+		uint8_t * virt = mem != NULL ? (uint8_t *) mem->getBytesNoCopy() : NULL;
+
+		if (virt == NULL || phys == 0 || phys + frame > 0x100000000ULL) {
+			OSSafeReleaseNULL(mem);
+			if (gapNext != 0 && gapNext + frame <= gapEnd) {
+				vm_offset_t v2 = ml_io_map_unmappable((vm_offset_t) gapNext,
+				    round_page((vm_size_t) fPanelHeight * fRowBytes), VM_WIMG_WCOMB);
+				if (v2 != 0) {
+					fFlipVirt[i] = (uint8_t *) v2;
+					fFlipPhys[i] = gapNext;
+					gapNext += frame;
+					count = i + 1;
+					continue;
+				}
+			}
+			IOLog("MiniIOMobileFramebuffer: flipping: buffer %u alloc failed (%zu KB <4GB, got %#llx, gap %#llx..%#llx)\n",
+			    i, frame >> 10, (unsigned long long) phys, (unsigned long long) gapNext, (unsigned long long) gapEnd);
+			break;
+		}
+		fFlipMemory[i] = mem;
+		fFlipVirt[i] = virt;
+		fFlipPhys[i] = phys;
+		count = i + 1;
+	}
+	if (count < 2) {
+		IOLog("MiniIOMobileFramebuffer: flipping: fewer than 2 buffers: off\n");
+		fPipeRegs = fCtlRegs = fMdpTopRegs = NULL;
+		return;
+	}
+	/* copy current panel contents into the extra buffers with aligned 64-bit stores */
+	for (unsigned i = 1; i < count; i++) {
+		for (uint32_t y = 0; y < fPanelHeight; y++) {
+			const volatile uint64_t * from = (const volatile uint64_t *) (fBase + (size_t) y * fRowBytes);
+			volatile uint64_t * to = (volatile uint64_t *) (fFlipVirt[i] + (size_t) y * fRowBytes);
+			for (uint32_t x = 0; x < fPanelWidth / 2; x++) {
+				to[x] = from[x];
 			}
 		}
 	}
-	*(volatile uint32_t *)(fSspp + SSPP_SRC0_ADDR) = (uint32_t) fDrawPhys;
-	*(volatile uint32_t *)(fCtl + CTL_FLUSH) = 1u << 0;     /* SSPP_VIG0 */
-	*(volatile uint32_t *)(fCtl + CTL_START) = 1;
+	uint32_t intr = fMdpTopRegs[MDP_INTR_STATUS / 4];
+	fMdpTopRegs[MDP_INTR_CLEAR / 4] = MDP_INTR_INTF1_UNDERRUN;
+	fFlipCount = count;
+	fFront = 0;
+	fPending = FLIP_NONE;
+	fFrontSurface = fPendingSurface = NULL;
+	fFlipChecks = 0;
+	/* Save the pipe's firmware registers that QSEED3Lite scanout modifies (ported from hakios-xnu-kernel common 8aa0667c). */
 	{
-		uint8_t * front = fBase;
-		uint64_t frontPhys = fBasePhys;
-
-		fBase = fDraw;
-		fBasePhys = fDrawPhys;
-		fDraw = front;
-		fDrawPhys = frontPhys;
+		static const uint32_t at[13] = {
+			SSPP_SRC_SIZE, SSPP_SRC_XY, SSPP_SRC0_STRIDE,
+			0x100, 0x104, 0x108, 0x110, 0x114, 0x118, 0x120, 0x124, 0x128,
+			QSEED_OP_MODE
+		};
+		for (unsigned i = 0; i < 13; i++) {
+			fPipeSaved[i] = fPipeRegs[at[i] / 4];
+		}
+		hakios_tl("fb: flipping: %s saved: size %#x xy %#x stride %u pix_ext %#x %#x %#x qseed_op %#x\n",
+		    matchedName, fPipeSaved[0], fPipeSaved[1], fPipeSaved[2], fPipeSaved[3], fPipeSaved[4], fPipeSaved[5],
+		    fPipeSaved[12]);
 	}
+	if (gScanout != 0 && fFlipBit == 0) {
+		unsigned scanSlots = MiniIOSurfaceSetScanout(fWidth, fHeight, gapNext, gapEnd);
+		fScanoutOK = scanSlots != 0;
+	}
+	hakios_tl("fb: flipping: %u frames of %zu KB at %#llx %#llx %#llx on %s (flush bit %u, mdp intr %#x, scanout %s)\n",
+	    count, frame >> 10, (unsigned long long) fFlipPhys[0], (unsigned long long) fFlipPhys[1],
+	    (unsigned long long) (count > 2 ? fFlipPhys[2] : 0), matchedName, fFlipBit, intr,
+	    fScanoutOK ? "on" : "off");
+}
+
+/*
+ * Program VIG0's QSEED3Lite scaler to fetch backboardd's surface directly and scale it to the panel.
+ * Ported from upstream oosexgang/hakios-xnu-kernel common (8aa0667c).
+ */
+void
+IOMobileFramebuffer::pipeScaled(MiniIOSurface * s)
+{
+	const uint32_t w = s->info.width, h = s->info.height, stride = s->info.bytesPerRow;
+	const uint32_t stepX = (uint32_t) (((uint64_t) 1 << 21) * w / fPanelWidth);
+	const uint32_t stepY = (uint32_t) (((uint64_t) 1 << 21) * h / fPanelHeight);
+	/* enable, Y/RGB bilinear (3 << 16), blend (bit 31), non-DX (bit 14), alpha on (bit 10) bilinear (1 << 29) */
+	const uint32_t op = 1u | (3u << 16) | (1u << 31) | (1u << 14) | (1u << 10) | (1u << 29);
+
+	if (fPipeScaled && w == fScaledW && h == fScaledH && stride == fScaledStride) {
+		return;
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		fPipeRegs[(QSEED_PHASE_INIT_Y_H + 4 * i) / 4] = 0;
+	}
+	fPipeRegs[QSEED_PHASE_STEP_Y_H / 4] = stepX;
+	fPipeRegs[QSEED_PHASE_STEP_Y_V / 4] = stepY;
+	fPipeRegs[QSEED_PHASE_STEP_UV_H / 4] = stepX;
+	fPipeRegs[QSEED_PHASE_STEP_UV_V / 4] = stepY;
+	fPipeRegs[QSEED_PRELOAD / 4] = 4u | (3u << 8) | (4u << 16) | (3u << 24);
+	fPipeRegs[QSEED_SRC_SIZE_Y_RGB_A / 4] = w | (h << 16);
+	fPipeRegs[QSEED_SRC_SIZE_UV / 4] = w | (h << 16);
+	fPipeRegs[QSEED_DST_SIZE / 4] = fPanelWidth | (fPanelHeight << 16);
+	for (uint32_t c = 0; c < 3; c++) {
+		fPipeRegs[(SSPP_SW_PIX_EXT + 0x10 * c) / 4] = 0;
+		fPipeRegs[(SSPP_SW_PIX_EXT + 0x10 * c + 4) / 4] = 0;
+		fPipeRegs[(SSPP_SW_PIX_EXT + 0x10 * c + 8) / 4] = (h << 16) | w;
+	}
+	fPipeRegs[SSPP_SRC_SIZE / 4] = (h << 16) | w;
+	fPipeRegs[SSPP_SRC_XY / 4] = 0;
+	fPipeRegs[SSPP_SRC0_STRIDE / 4] = stride;
+	fPipeRegs[QSEED_OP_MODE / 4] = op;
+	fPipeScaled = true;
+	fScaledW = w;
+	fScaledH = h;
+	fScaledStride = stride;
+	if (fStatScanned == 0) {
+		hakios_tl("fb: scanout: VIG0 QSEED3Lite scaling %ux%u (stride %u) -> %ux%u, steps %#x %#x\n",
+		    w, h, stride, fPanelWidth, fPanelHeight, stepX, stepY);
+	}
+}
+
+void
+IOMobileFramebuffer::pipeUnscaled(void)
+{
+	if (!fPipeScaled) {
+		return;
+	}
+	fPipeRegs[SSPP_SRC_SIZE / 4] = fPipeSaved[0];
+	fPipeRegs[SSPP_SRC_XY / 4] = fPipeSaved[1];
+	fPipeRegs[SSPP_SRC0_STRIDE / 4] = fPipeSaved[2];
+	for (uint32_t i = 0; i < 9; i++) {
+		fPipeRegs[(SSPP_SW_PIX_EXT + 0x10 * (i / 3) + 4 * (i % 3)) / 4] = fPipeSaved[3 + i];
+	}
+	fPipeRegs[QSEED_OP_MODE / 4] = fPipeSaved[12];
+	fPipeScaled = false;
+}
+
+/* Wait for the previous flip to latch (CTL_FLUSH bit clears), and check DPU 6.9 INTF_1 underrun. */
+void
+IOMobileFramebuffer::flipSettle(void)
+{
+	if (fFlipCount < 2 || fCtlRegs == NULL) {
+		return;
+	}
+	if (fPending != FLIP_NONE || fPendingSurface != NULL) {
+		bool taken = false;
+		uint64_t step, t0 = mach_absolute_time();
+		uint32_t waited = 0;
+
+		nanoseconds_to_absolutetime(100 * NSEC_PER_USEC, &step);
+		for (; waited < 250 && !taken; waited++) {   /* up to 25 ms (~3 refreshes at 120 Hz) */
+			taken = (fCtlRegs[CTL_FLUSH / 4] & (1u << fFlipBit)) == 0;
+			if (!taken) {
+				clock_delay_until(mach_absolute_time() + step);
+			}
+		}
+		if (waited <= 1 && taken) {
+			fStatSettleZero++;
+		}
+		fStatSettleWaitUs += micros(mach_absolute_time() - t0);
+		fStatFlushLate += !taken;
+		if (fFrontSurface != NULL) {
+			OSDecrementAtomic((volatile SInt32 *) &fFrontSurface->shownReading);
+			MiniIOSurfaceDrop(fFrontSurface);
+		}
+		fFront = fPending;
+		fFrontSurface = fPendingSurface;
+		fPending = FLIP_NONE;
+		fPendingSurface = NULL;
+	}
+	if (fMdpTopRegs != NULL) {
+		uint32_t intr = fMdpTopRegs[MDP_INTR_STATUS / 4];
+
+		if ((intr & MDP_INTR_INTF1_UNDERRUN) != 0) {
+			fMdpTopRegs[MDP_INTR_CLEAR / 4] = MDP_INTR_INTF1_UNDERRUN;
+			fStatUnderruns++;
+			if (fFlipChecks < 30) {
+				hakios_tl("fb: flipping: AN UNDERRUN after %u flips (intr %#x, %s): undone, firmware buffer restored\n",
+				    fFlipChecks, intr, fFrontSurface != NULL ? "scanout surface" : "driver buffer");
+				pipeUnscaled();
+				__builtin_arm_dsb(0xf);
+				fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) fFlipPhys[0];
+				fCtlRegs[CTL_INTF_FLUSH / 4] = 1u << CTL_INTF_INDEX;
+				fCtlRegs[CTL_FLUSH / 4] = (1u << fFlipBit) | CTL_FLUSH_INTF;
+				__builtin_arm_dsb(0xf);
+				fBase = fDraw = fFlipVirt[0];
+				fBasePhys = fDrawPhys = fFlipPhys[0];
+				fScanoutOK = false;
+				fFlipCount = 0;
+				return;
+			}
+		}
+	}
+	fFlipChecks++;
+}
+
+unsigned
+IOMobileFramebuffer::flipBack(void)
+{
+	for (unsigned i = 1; i <= fFlipCount; i++) {
+		const unsigned b = (fFront == FLIP_NONE ? 0 : fFront + i) % fFlipCount;
+
+		if (b != fFront) {
+			return b;
+		}
+	}
+	return 0;
+}
+
+void
+IOMobileFramebuffer::flipShow(unsigned buffer)
+{
+	uint32_t ctlBefore = 0, ctlAfter = 0, addrAfter = 0;
+	bool first = (fFlipChecks == 0 && fStatFlips == 0);
+
+	pipeUnscaled();
+	if (first) {
+		ctlBefore = fCtlRegs[CTL_FLUSH / 4];
+	}
+	__builtin_arm_dsb(0xf);
+	fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) fFlipPhys[buffer];
+	fCtlRegs[CTL_INTF_FLUSH / 4] = 1u << CTL_INTF_INDEX;
+	fCtlRegs[CTL_FLUSH / 4] = (1u << fFlipBit) | CTL_FLUSH_INTF;
+	__builtin_arm_dsb(0xf);
+	if (first) {
+		ctlAfter = fCtlRegs[CTL_FLUSH / 4];
+		addrAfter = fPipeRegs[SSPP_SRC0_ADDR / 4];
+		hakios_tl("fb: flipping: first flip -> buf %u (%#llx): ctl_flush %#x -> %#x, src0_addr %#x, ctl_intf_active %#x\n",
+		    buffer, (unsigned long long) fFlipPhys[buffer], ctlBefore, ctlAfter, addrAfter, fCtlRegs[0xf4 / 4]);
+	}
+	fPending = buffer;
+	fPendingSurface = NULL;
+	fBase = fFlipVirt[buffer];
+	fBasePhys = fFlipPhys[buffer];
+	fStatFlips++;
+}
+
+void
+IOMobileFramebuffer::flipShowSurface(MiniIOSurface * s, uint64_t address)
+{
+	MiniIOSurface * held = MiniIOSurfaceCopy(s->sid);
+
+	if (held == NULL) {
+		return;
+	}
+	OSIncrementAtomic((volatile SInt32 *) &held->shownReading);
+	pipeScaled(held);
+	__builtin_arm_dsb(0xf);
+	fPipeRegs[SSPP_SRC0_ADDR / 4] = (uint32_t) address;
+	fCtlRegs[CTL_INTF_FLUSH / 4] = 1u << CTL_INTF_INDEX;
+	fCtlRegs[CTL_FLUSH / 4] = (1u << fFlipBit) | CTL_FLUSH_INTF;
+	__builtin_arm_dsb(0xf);
+	fPending = FLIP_NONE;
+	fPendingSurface = held;
+	fStatFlips++;
+	fStatScanned++;
+}
+
+MiniIOSurface *
+IOMobileFramebuffer::scanoutOf(const uint8_t * swap, MiniIOSurface ** surfaces, uint64_t * address)
+{
+	MiniIOSurface * s = surfaces[0];
+	int32_t src[4], dst[4];
+
+	if (!fScanoutOK || gBrightness < 100 || gFBSolid || fRecBase != NULL || fDiff || s == NULL ||
+	    swapWord(swap, SWAP_SURFACE(0)) == 0) {
+		return NULL;
+	}
+	for (unsigned layer = 1; layer < SWAP_LAYERS; layer++) {
+		if (swapWord(swap, SWAP_SURFACE(layer)) != 0) {
+			return NULL;
+		}
+	}
+	if (s->info.bytesPerElement != 4 || s->info.planeCount != 0) {
+		return NULL;
+	}
+	memcpy(src, swap + SWAP_SOURCE(0), sizeof(src));
+	memcpy(dst, swap + SWAP_DEST(0), sizeof(dst));
+	if (!((src[2] <= 0 || src[3] <= 0) ||
+	      (src[0] == 0 && src[1] == 0 && src[2] == (int32_t) s->info.width && src[3] == (int32_t) s->info.height)) ||
+	    !((dst[2] <= 0 || dst[3] <= 0) ||
+	      (dst[0] == 0 && dst[1] == 0 && dst[2] == (int32_t) fWidth && dst[3] == (int32_t) fHeight))) {
+		return NULL;
+	}
+	*address = MiniIOSurfaceScanoutAddress(s);
+	return *address != 0 && (*address & 63) == 0 ? s : NULL;
 }
 
 /*
@@ -1595,9 +1950,18 @@ void
 IOMobileFramebuffer::settle(const uint8_t * swap, MiniIOSurface ** surfaces)
 {
 	int32_t src[4], dst[4];
+	unsigned flipTo = FLIP_NONE;
 
 	if (!fGraphics) {
 		return;
+	}
+	if (fFlipCount >= 2) {
+		flipSettle();
+		if (fFlipCount >= 2) {
+			flipTo = flipBack();
+			fDraw = fFlipVirt[flipTo];
+			fDrawPhys = fFlipPhys[flipTo];
+		}
 	}
 	fSettling = true;
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
@@ -1611,9 +1975,10 @@ IOMobileFramebuffer::settle(const uint8_t * swap, MiniIOSurface ** surfaces)
 		drawLayer(s, src, dst);
 	}
 	fSettling = false;
-	if (fDraw != fBase) {
+	if (flipTo != FLIP_NONE) {
+		flipShow(flipTo);
+	} else if (fFlipCount == 0 && fDraw != fBase) {
 		FlushPoC_DcacheRegion((vm_offset_t) fDraw, (size_t) fPanelHeight * fRowBytes);
-		flip();
 	}
 	fStatSettled++;
 }
@@ -1638,9 +2003,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 	}
 	fStatWaiting += mach_absolute_time() - began;
 	began = ready = mach_absolute_time();
-	fBeamScan = fBeamIntf != 0 ? beamNextScan(began) : 0;
-	if (fBeamIntf != 0) {
-		/* (on the panel when that scan reads it: that is the beat now, kept by the panel) */
+	fBeamScan = (fFlipCount < 2 && fBeamIntf != 0) ? beamNextScan(began) : 0;
+	if (fFlipCount >= 2 || fBeamIntf != 0) {
+		/* (on the panel at the next flip / scan: that is the beat now, kept by the panel) */
 		fStatOnBeat++;
 	} else if (gOnTheBeat) {
 		uint64_t period, aim, next;
@@ -1691,6 +2056,46 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		    swapWord(swap, SWAP_ID), fSwapsShown, swapWord(swap, SWAP_SURFACE(0)), swapWord(swap, SWAP_SURFACE(1)),
 		    swapWord(swap, SWAP_SURFACE(2)), swapWord(swap, SWAP_SURFACE(3)), set, swapWord(swap, SWAP_LAYERS_CLEARED));
 	}
+	unsigned flipTo = FLIP_NONE;
+	MiniIOSurface * scanned = NULL;
+	uint64_t scannedAt = 0;
+	fLastScanned = false;
+	if (fFlipCount >= 2 && fGraphics) {
+		flipSettle();
+		if (fFlipCount >= 2) {
+			scanned = scanoutOf(swap, surfaces, &scannedAt);
+			if (scanned == NULL) {
+				flipTo = flipBack();
+				fDraw = fFlipVirt[flipTo];
+				fDrawPhys = fFlipPhys[flipTo];
+			}
+		}
+	}
+	if (scanned != NULL) {
+		uint32_t sid = swapWord(swap, SWAP_SURFACE(0));
+
+		layers = 1;
+		for (unsigned i = 0; i < 8; i++) {
+			if (fStatSurfaces[i] == 0 || fStatSurfaces[i] == sid) {
+				fStatSurfaces[i] = sid;
+				break;
+			}
+		}
+		if (report) {
+			hakios_tl("fb: swap %u layer 0: surface %u (%ux%u '%c%c%c%c') SCANOUT at %#llx\n",
+			    swapWord(swap, SWAP_ID), sid, scanned->info.width, scanned->info.height,
+			    (int) (scanned->info.pixelFormat >> 24 & 0xff), (int) (scanned->info.pixelFormat >> 16 & 0xff),
+			    (int) (scanned->info.pixelFormat >> 8 & 0xff), (int) (scanned->info.pixelFormat & 0xff),
+			    (unsigned long long) scannedAt);
+		}
+		if (scanned->drawn == 0) {
+			FlushPoC_DcacheRegion((vm_offset_t) scanned->kbase + PAGE_SIZE, round_page(scanned->info.allocSize));
+		}
+		flipShowSurface(scanned, scannedAt);
+		gShownSurface = sid;
+		fLastScanned = true;
+		drew = 1;
+	} else {
 	for (unsigned layer = 0; layer < SWAP_LAYERS; layer++) {
 		uint32_t sid = swapWord(swap, SWAP_SURFACE(layer));
 		int32_t src[4], dst[4];
@@ -1708,8 +2113,12 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			/* the bottom layer taken away: nothing is shown, the screen is black */
 			if (layer == 0 && (set & 1) && fGraphics) {
 				for (uint32_t y = 0; y < fPanelHeight; y++) {
-					bzero(fDraw + (size_t) y * fRowBytes, (size_t) fPanelWidth * 4);
+					volatile uint64_t * row = (volatile uint64_t *) (fDraw + (size_t) y * fRowBytes);
+					for (uint32_t x = 0; x < fPanelWidth / 2; x++) {
+						row[x] = 0;
+					}
 				}
+				drew++;
 			}
 			continue;
 		}
@@ -1750,8 +2159,12 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		drew++;
 	}
 	if (drew != 0) {
-		FlushPoC_DcacheRegion((vm_offset_t)fDraw, (size_t)fPanelHeight * fRowBytes);
-		flip();
+		if (flipTo != FLIP_NONE) {
+			flipShow(flipTo);
+		} else if (fFlipCount == 0) {
+			FlushPoC_DcacheRegion((vm_offset_t) fDraw, (size_t) fPanelHeight * fRowBytes);
+		}
+	}
 	}
 	drawn = mach_absolute_time();
 	if (recorded != NULL) {
@@ -1792,6 +2205,13 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 		    waiting / fStatFrames / NSEC_PER_USEC, fStatOnBeat, fStatOnBeat ? beat / fStatOnBeat / NSEC_PER_USEC : 0,
 		    fStatHeld, fStatLost, fStatSwapsLate, fStatSettled, fStatScansMissed, fStatScans);
 		fStatScans = fStatScansMissed = 0;
+		if (fFlipCount >= 2 || fStatFlips != 0) {
+			hakios_tl("fb: flipping: %u flips (%u scanned, %u bufs), settle avg %llu us (%u immediate), %u late, %u underruns\n",
+			    fStatFlips, fStatScanned, fFlipCount, fStatFlips ? fStatSettleWaitUs / fStatFlips : 0ULL,
+			    fStatSettleZero, fStatFlushLate, fStatUnderruns);
+			fStatFlips = fStatScanned = fStatFlushLate = fStatUnderruns = fStatSettleZero = 0;
+			fStatSettleWaitUs = 0;
+		}
 		if (fBeamIntf != 0) {
 			char shares[8 * 24] = "";
 			size_t at = 0;

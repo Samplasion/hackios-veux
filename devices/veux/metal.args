@@ -1,6 +1,7 @@
 # tools/metal-run.sh's device arguments for veux (SM6375, Adreno 619): the kernel on an A78 with all cores and their
-# clocks, the GPU rail voted and the 3D core at 650 MHz from its own PLL (hakios.adreno.c gpu_rail=, gpu_mhz=), touch
-# and buttons. fb_hz stays 60 until fb_measure=1 has read the panel's own rate.
+# clocks, the GPU rail voted and the 3D core at 650 MHz from its own PLL (hakios.adreno.c gpu_rail=, gpu_mhz=), touch,
+# buttons, DPU 6.9 page flipping + VIG0 QSEED3Lite direct scanout, and A619 GMEM settings (fbReadOrdered=false via
+# metal_gmem_off=4 fixes blur corruption on Adreno 619).
 bootcpu=7
 cpus=8
 cpufreq=1
@@ -10,3 +11,7 @@ gpu_rail=0x100
 gpu_mhz=650
 fb_hz=60
 fb_threads=6
+fb_flip=1
+fb_scanout=1
+metal_gmem_draws=10
+metal_gmem_off=4
