@@ -465,16 +465,20 @@ dt_prop_u64(struct dt_writer *w, const char *name, uint64_t value)
 	dt_prop(w, name, &value, sizeof(value));
 }
 
-/* Seconds since 1970 by the firmware's real-time clock, or 0 when it has none or it is not set. */
+/*
+ * Seconds since 1970 by the firmware's real-time clock, or 0 when it has none or it is not set; with any_year, what
+ * the clock says whatever the year (veux: Qualcomm's RTC is never set and counts from about 1970 -- Android keeps the
+ * offset to the real time itself -- so init keeps one too; userland/src/init.c, keep_clock).
+ */
 static uint64_t
-firmware_epoch(void)
+firmware_seconds(int any_year)
 {
 	static const uint16_t before_month[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
 	struct efi_time t;
 	uint64_t days;
 
 	if (ST->rt == NULL || ST->rt->get_time == NULL || EFI_ERROR(ST->rt->get_time(&t, NULL)) ||
-	    t.year < 2024 || t.year > 2099 || t.month < 1 || t.month > 12) {
+	    t.year < (any_year ? 1970 : 2024) || t.year > 2099 || t.month < 1 || t.month > 12) {
 		return 0;
 	}
 	days = (uint64_t)(t.year - 1970) * 365 + (t.year - 1969) / 4 + before_month[t.month - 1] + (t.day - 1);
@@ -486,6 +490,12 @@ firmware_epoch(void)
 		secs += (int64_t)t.timezone * 60;       /* local time = UTC - timezone */
 	}
 	return secs;
+}
+
+static uint64_t
+firmware_epoch(void)
+{
+	return firmware_seconds(0);
 }
 
 /* A string in a field of fixed size, the rest zeros. */
@@ -3271,6 +3281,28 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	if (*rest != 0) {
 		print("WARNING: the kernel command line is TRUNCATED: %d characters of the payload's cmdline did not fit in the "
 		    "%d the kernel has; the last argument is cut\n", (uint64_t)str_len(rest), (uint64_t)(BOOT_LINE_LENGTH - 1));
+	}
+	/* rtc=SECONDS, the firmware clock as it is, last and only whole: nothing of the payload's own may lose room to it */
+	{
+		uint64_t rtc = firmware_seconds(1);
+		char digits[24];
+		int d = 0;
+
+		do {
+			digits[d++] = (char)('0' + rtc % 10);
+			rtc /= 10;
+		} while (rtc != 0);
+		if (*rest == 0 && n + 5 + d < BOOT_LINE_LENGTH - 1) {
+			if (n > 0 && ba->commandLine[n - 1] != ' ') {
+				ba->commandLine[n++] = ' ';
+			}
+			for (const char *c = "rtc="; *c; c++) {
+				ba->commandLine[n++] = *c;
+			}
+			while (d > 0) {
+				ba->commandLine[n++] = digits[--d];
+			}
+		}
 	}
 	print("cmdline: %d of %d characters\n", (uint64_t)n, (uint64_t)(BOOT_LINE_LENGTH - 1));
 

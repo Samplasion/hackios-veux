@@ -860,6 +860,95 @@ mount_data_volume(void)
 	return 1;
 }
 
+/*
+ * The clock, kept across boots with no computer (veux): Qualcomm's real-time clock is never set -- it counts from about
+ * 1970, and Android keeps its own offset to the real time -- so a boot from the phone alone started in 1970. The loader
+ * passes what that clock says as rtc=SECONDS (xnuloader/loader.c). When the time is known (a run from a computer gives
+ * epoch=), init keeps the offset between the two in the data volume; when it is not, it sets the time from the clock
+ * and that offset. The clock keeps counting while the phone is off, so the time is right after a boot with no computer.
+ */
+#define CLOCK_OFFSET "/private/var/db/hakios-rtc-offset"
+#define CLOCK_KNOWN  1700000000L        /* any time before 2023 is a clock that was never set */
+
+static long
+decimal(const char *s, int *ok)
+{
+	long v = 0, sign = 1;
+
+	*ok = 0;
+	if (s == NULL) {
+		return 0;
+	}
+	if (*s == '-') {
+		sign = -1;
+		s++;
+	}
+	for (; *s >= '0' && *s <= '9'; s++) {
+		v = v * 10 + (*s - '0');
+		*ok = 1;
+	}
+	return v * sign;
+}
+
+static void
+keep_clock(void)
+{
+	struct timeval now, boot;
+	size_t len = sizeof(boot);
+	int ok, fd;
+	long rtc, offset, rtc_now;
+	char text[32];
+	ssize_t n;
+
+	rtc = decimal(boot_arg("rtc"), &ok);
+	if (!ok || gettimeofday(&now, NULL) != 0 || sysctlbyname("kern.boottime", &boot, &len, NULL, 0) != 0) {
+		return;
+	}
+	rtc_now = rtc + (now.tv_sec - boot.tv_sec);     /* the clock now: what it said at boot, and the time since */
+	if (now.tv_sec >= CLOCK_KNOWN) {
+		offset = now.tv_sec - rtc_now;
+		{
+			char rev[24];
+			unsigned long u = offset < 0 ? (unsigned long)-offset : (unsigned long)offset;
+			int d = 0;
+
+			do {
+				rev[d++] = (char)('0' + u % 10);
+				u /= 10;
+			} while (u != 0);
+			n = 0;
+			if (offset < 0) {
+				text[n++] = '-';
+			}
+			while (d > 0) {
+				text[n++] = rev[--d];
+			}
+			text[n++] = '\n';
+		}
+		if ((fd = open(CLOCK_OFFSET, O_WRONLY | O_CREAT | O_TRUNC, 0644)) >= 0) {
+			write(fd, text, (size_t)n);
+			fsync(fd);
+			close(fd);
+			printf("  the clock: %ld s ahead of the phone's real-time clock, kept for boots with no computer\n", offset);
+		}
+		return;
+	}
+	if ((fd = open(CLOCK_OFFSET, O_RDONLY, 0)) < 0) {
+		printf("  the clock: not known (no run from a computer has kept an offset yet)\n");
+		return;
+	}
+	n = read(fd, text, sizeof(text) - 1);
+	close(fd);
+	text[n > 0 ? n : 0] = 0;
+	offset = decimal(text, &ok);
+	if (ok) {
+		now.tv_sec = rtc_now + offset;
+		now.tv_usec = 0;
+		printf("  the clock: %s from the phone's real-time clock and the kept offset\n",
+		    settimeofday(&now, NULL) == 0 ? "set" : "NOT set");
+	}
+}
+
 /* What is under PATH, gone; PATH itself stays (a kept volume's tmp, run and vm are each boot's own) */
 static void
 empty_tree(const char *path, int depth)
@@ -921,6 +1010,7 @@ mount_writable(void)
 		}
 		ok = 1;
 		check(ok, "mount the data volume on /private/var");
+		keep_clock();
 	} else {
 		ok = mount("ramfs", "/private/var", 0, NULL) == 0;
 		if (!ok) {
