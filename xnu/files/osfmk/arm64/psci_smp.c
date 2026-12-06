@@ -53,6 +53,8 @@
 #define PSCI_CPU_OFF            0x84000002u
 #define PSCI_CPU_ON             0xC4000003u
 #define PSCI_AFFINITY_INFO      0xC4000004u
+#define PSCI_SYSTEM_OFF         0x84000008u
+#define PSCI_SYSTEM_RESET       0x84000009u
 #define PSCI_AFFINITY_OFF       1
 
 #define PSCI_SMP_START_SECONDS  5       /* how long a started core is waited for */
@@ -382,6 +384,22 @@ psci_smp_stop_here(void)
 			__builtin_arm_wfi();
 		}
 	}
+}
+
+void
+psci_system_off(void)
+{
+	int64_t rc = psci_call(PSCI_SYSTEM_OFF, 0, 0, 0);
+
+	printf("psci: SYSTEM_OFF returned %lld (%s)\n", (long long)rc, psci_error(rc));
+}
+
+void
+psci_system_reset(void)
+{
+	int64_t rc = psci_call(PSCI_SYSTEM_RESET, 0, 0, 0);
+
+	printf("psci: SYSTEM_RESET returned %lld (%s)\n", (long long)rc, psci_error(rc));
 }
 
 #endif /* defined(GENERIC_PSCI_SMP) */

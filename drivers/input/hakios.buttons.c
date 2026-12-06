@@ -43,6 +43,8 @@
  * and the phone's own device tree (qcom,spmi@c440000, pon_hlos@1300, gpio_keys).
  */
 #include <kern/clock.h>
+#include <vm/memory_types.h>
+extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 #include <kern/locks.h>
 #include <kern/thread.h>
 #include <kern/thread_call.h>
@@ -134,6 +136,7 @@ static vm_offset_t arb_core_phys = ARB_CORE_PHYS_SM6375;
 static vm_offset_t arb_cnfg_phys = ARB_CNFG_PHYS_SM6375;
 static vm_offset_t arb_observer_phys = ARB_OBSERVER_PHYS_SM6375;
 static vm_offset_t arb_core, arb_cnfg, arb_observer;
+static vm_offset_t pon_chnl, pshold_base;
 
 /* one transfer at a time through the arbiter: hakios_spmi_lock() (drivers/core/hakios.platform.c) */
 
@@ -522,6 +525,10 @@ buttons_thread(void *parameter, __unused wait_result_t result)
 			}
 		}
 	}
+	if (pon.found && !is_redwood) {
+		pon_chnl = ml_io_map_unmappable(0x01e00000UL + 0x10000UL * pon.channel, 0x1000UL, VM_WIMG_IO);
+		pshold_base = ml_io_map_unmappable(0x0440b000UL, 0x1000UL, VM_WIMG_IO);
+	}
 	if (steps < 3) {
 		goto out;
 	}
@@ -647,6 +654,63 @@ hakios_buttons_init(void)
 	if (kernel_thread_start(buttons_thread, (void *)(uintptr_t)steps, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}
+}
+
+static void
+pon_spin_ms(uint32_t ms)
+{
+	uint64_t start = mach_absolute_time(), interval;
+
+	nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &interval);
+	while (mach_absolute_time() - start < interval) {
+		__asm__ volatile ("yield");
+	}
+}
+
+static bool
+pon_spmi_write1(uint8_t reg, uint8_t val)
+{
+	uint64_t start = mach_absolute_time(), interval;
+	uint32_t status;
+
+	if (pon_chnl == 0) {
+		return false;
+	}
+	nanoseconds_to_absolutetime(READ_TIMEOUT_US * (uint64_t)NSEC_PER_USEC, &interval);
+	/* SPMI ARB v5 chnls: +0x10 = WDATA0, +0x00 = CMD (0 << 27 = EXT_WRITEL), +0x08 = STATUS */
+	wr(pon_chnl + 0x10, (uint32_t)val);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	wr(pon_chnl + 0x00, ((uint32_t)reg << 4) | 0u);
+	do {
+		status = rd(pon_chnl + 0x08);
+	} while (!(status & STATUS_DONE) && mach_absolute_time() - start < interval);
+	return (status & STATUS_DONE) != 0 && (status & (STATUS_FAILURE | STATUS_DENIED | STATUS_DROPPED)) == 0;
+}
+
+/*
+ * Hardware power-off / cold reboot on Qualcomm SM6375 (veux):
+ * Configure PM6125 PON PS_HOLD reset type (0x04 = SHUTDOWN, 0x07 = HARD_RESET) via SPMI chnl 338,
+ * then pull SoC PS_HOLD (0x0440b000) low. Safe to call with interrupts masked inside halt_all_cpus().
+ */
+void hakios_pmic_poweroff(bool reboot);
+
+void
+hakios_pmic_poweroff(bool reboot)
+{
+	if (is_redwood || pshold_base == 0) {
+		return;
+	}
+	if (pon_chnl != 0) {
+		/* PON_PS_HOLD_RESET_CTL2 (0x5b) = 0 -> disable, wait, set CTL (0x5a), re-enable (0x80) */
+		(void)pon_spmi_write1(0x5b, 0x00);
+		pon_spin_ms(2);
+		(void)pon_spmi_write1(0x5a, reboot ? 0x07 : 0x04);
+		(void)pon_spmi_write1(0x5b, 0x80);
+		pon_spin_ms(2);
+	}
+	wr(pshold_base, 0);
+	__asm__ volatile ("dsb sy" ::: "memory");
+	pon_spin_ms(500);
 }
 
 /*

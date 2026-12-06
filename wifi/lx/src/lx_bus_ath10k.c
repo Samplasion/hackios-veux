@@ -30,11 +30,16 @@
 extern struct platform_driver *lx_get_platform_driver(void);
 extern void *lx_os_map_registers(unsigned long long physical, unsigned long size);
 
+#define BLAIR_WCN3990_FIRST_SPI_INTID	(32u + 0x166u)	/* SM6375 icnss CE0..CE11: SPI 0x166..0x171, level-high */
+
 static struct {
 	struct ath10k *ar;
-	volatile bool looking;
-	volatile bool looks;
 	volatile bool napi_enabled;
+	volatile bool napi_scheduled;
+	volatile bool polling;
+	irq_handler_t irq_handler[CE_COUNT_MAX];
+	void *irq_arg[CE_COUNT_MAX];
+	volatile bool irq_enabled[CE_COUNT_MAX];
 } bus;
 
 /* ---- Readable logging (replaces debug.c's %pV printk) ---- */
@@ -308,9 +313,36 @@ void *lkpi_devres_alloc(void (*release)(struct device *, void *), size_t size, g
 }
 void lkpi_devres_add(struct device *dev, void *res) {}
 
-void lkpi_disable_irq(unsigned int irq) {}
-int lkpi_enable_irq(unsigned int irq) { return (0); }
-void lkpi_free_irq(unsigned int irq, void *dev) {}
+void
+lkpi_disable_irq(unsigned int irq)
+{
+	if (irq < CE_COUNT_MAX) {
+		bus.irq_enabled[irq] = false;
+		__sync_synchronize();
+		lx_os_irq_disable(irq);
+	}
+}
+
+int
+lkpi_enable_irq(unsigned int irq)
+{
+	if (irq < CE_COUNT_MAX) {
+		bus.irq_enabled[irq] = true;
+		__sync_synchronize();
+		lx_os_irq_enable(irq);
+	}
+	return (0);
+}
+
+void
+lkpi_free_irq(unsigned int irq, void *dev)
+{
+	if (irq < CE_COUNT_MAX) {
+		lkpi_disable_irq(irq);
+		bus.irq_handler[irq] = NULL;
+		bus.irq_arg[irq] = NULL;
+	}
+}
 
 int lkpi_hex_dump_to_buffer(const void *buf, size_t len, int rowsize, int groupsize,
     char *linebuf, size_t linebuflen, bool ascii)
@@ -336,10 +368,28 @@ void linuxkpi_free_netdev(struct net_device *ndev)
 		lx_os_free(ndev, sizeof(*ndev));
 }
 
-void linuxkpi_napi_disable(struct napi_struct *n) { bus.napi_enabled = false; }
-void linuxkpi_napi_enable(struct napi_struct *n) { bus.napi_enabled = true; }
-void linuxkpi_napi_synchronize(struct napi_struct *n) {}
-void linuxkpi_netif_napi_del(struct napi_struct *n) {}
+void
+linuxkpi_napi_disable(struct napi_struct *n)
+{
+	bus.napi_enabled = false;
+	__sync_synchronize();
+	while (bus.polling)
+		lx_pause_ms(1);
+}
+void
+linuxkpi_napi_enable(struct napi_struct *n)
+{
+	__sync_synchronize();
+	bus.napi_enabled = true;
+}
+void
+linuxkpi_napi_synchronize(struct napi_struct *n)
+{
+	__sync_synchronize();
+	while (bus.polling)
+		lx_pause_ms(1);
+}
+void linuxkpi_netif_napi_del(struct napi_struct *n) { linuxkpi_napi_disable(n); }
 
 void *
 linuxkpi_dmam_alloc_coherent(struct device *dev, size_t size,
@@ -356,7 +406,13 @@ linuxkpi_netif_napi_add(struct net_device *ndev, struct napi_struct *napi,
 	napi->poll = poll;
 }
 
-bool linuxkpi_napi_schedule(struct napi_struct *n) { return true; }
+bool
+linuxkpi_napi_schedule(struct napi_struct *n)
+{
+	bus.napi_scheduled = true;
+	__sync_synchronize();
+	return true;
+}
 
 bool
 linuxkpi_napi_complete(struct napi_struct *n)
@@ -364,12 +420,65 @@ linuxkpi_napi_complete(struct napi_struct *n)
 	return true;
 }
 
+/*
+ * Serialized on the single wifi-irq kernel thread: runs ath10k's per-CE IRQ handler
+ * and NAPI poll ONLY when a real GIC SPI interrupt fired (so WCN3990 is guaranteed
+ * awake and CE registers are never touched while the hardware is in power collapse).
+ */
+static void
+snoc_irq_dispatch(void *argument)
+{
+	unsigned ce_id = (unsigned)(uintptr_t)argument;
+	irq_handler_t handler;
+	struct ath10k *ar;
+
+	if (ce_id >= CE_COUNT_MAX)
+		return;
+	handler = bus.irq_handler[ce_id];
+	ar = bus.irq_arg[ce_id];
+	if (handler == NULL || ar == NULL || !bus.irq_enabled[ce_id])
+		return;
+
+	handler((int)ce_id, ar);
+
+	bus.polling = true;
+	__sync_synchronize();
+	while (bus.napi_enabled && bus.napi_scheduled && ar->napi.poll != NULL) {
+		bus.napi_scheduled = false;
+		__sync_synchronize();
+		int done = ar->napi.poll(&ar->napi, 64);
+		if (done >= 64) {
+			bus.napi_scheduled = true;
+			__sync_synchronize();
+		}
+	}
+	__sync_synchronize();
+	bus.polling = false;
+
+	if (bus.irq_enabled[ce_id] && bus.napi_enabled)
+		lx_os_irq_enable(ce_id);
+}
+
 int
 lkpi_request_irq(struct device *dev, unsigned int irq, irq_handler_t handler,
     irq_handler_t thread_handler, unsigned long flags, const char *name,
     void *arg)
 {
-	return 0;
+	int err;
+
+	if (irq >= CE_COUNT_MAX || handler == NULL)
+		return (-EINVAL);
+	bus.irq_handler[irq] = handler;
+	bus.irq_arg[irq] = arg;
+	bus.irq_enabled[irq] = false;
+	err = lx_os_irq_attach_spi(irq, BLAIR_WCN3990_FIRST_SPI_INTID + irq, 0 /* level-high */,
+	    snoc_irq_dispatch, (void *)(uintptr_t)irq);
+	if (err != 0) {
+		bus.irq_handler[irq] = NULL;
+		bus.irq_arg[irq] = NULL;
+		return (-err);
+	}
+	return (0);
 }
 
 struct device_node *
@@ -419,31 +528,6 @@ void linuxkpi_ieee80211_txq_get_depth(struct ieee80211_txq *txq, unsigned long *
 }
 void linuxkpi_ieee80211_txq_schedule_start(struct ieee80211_hw *hw, u8 ac) {}
 void linuxkpi_ieee80211_wake_queue(struct ieee80211_hw *hw, int queue) {}
-
-/* ---- CE & NAPI polling thread (no GIC IRQ wiring needed initially) ---- */
-
-static void
-ce_poll_thread(void *argument)
-{
-	struct ath10k *ar = argument;
-	struct ath10k_ce *ce = ath10k_ce_priv(ar);
-
-	bus.looks = true;
-	while (bus.looking) {
-		if (bus.napi_enabled) {
-			for (int i = 0; i < CE_COUNT; i++) {
-				if (ce != NULL && ce->ce_states[i].ar != NULL) {
-					ath10k_ce_per_engine_service(ar, i);
-				}
-			}
-			if (ar->napi.poll != NULL) {
-				ar->napi.poll(&ar->napi, 64);
-			}
-		}
-		lx_pause_ms(1);
-	}
-	bus.looks = false;
-}
 
 /* ---- Entry points from hakios.lx.c ---- */
 
@@ -497,7 +581,7 @@ lx_start(void)
 		lx_tell("lx: no memory or thread for ath10k\n");
 		return (ENOMEM);
 	}
-	ath10k_debug_mask = ATH10K_DBG_BOOT;
+	ath10k_debug_mask = ATH10K_DBG_BOOT | (lx_os_option("wifi_loud") ? (ATH10K_DBG_MAC | ATH10K_DBG_WMI) : 0);
 
 	pdev.dev.of_node = &node;
 	pdev.dev.kobj.name = "wifi@c800000";
@@ -525,12 +609,8 @@ lx_start(void)
 		return (-ret);
 	}
 
-	lx_tell("lx: 3. FW_READY_IND done; starting ce_poll_thread\n");
-	bus.looking = true;
-	if (lx_os_thread("ath10k-ce", ce_poll_thread, ar) != 0) {
-		lx_tell("lx: failed to start ath10k CE poll thread\n");
-		return (ENOMEM);
-	}
+	lx_tell("lx: 3. FW_READY_IND done; waiting for ath10k_core_register (GIC SPI IRQs %u..%u)\n",
+	    BLAIR_WCN3990_FIRST_SPI_INTID, BLAIR_WCN3990_FIRST_SPI_INTID + CE_COUNT_MAX - 1);
 
 	/* ath10k_core_register runs probe_fw asynchronously on ar->register_work */
 	for (unsigned ms = 0; ms < 15000; ms += 20) {
@@ -538,7 +618,10 @@ lx_start(void)
 			break;
 		lx_pause_ms(20);
 	}
-	lx_tell("lx: ath10k core state=%d dev_flags=%#lx\n", ar->state, ar->dev_flags);
+	lx_tell("lx: ath10k core state=%d dev_flags=%#lx irqs=%llu/%llu/%llu/%llu/%llu/%llu\n",
+	    ar->state, ar->dev_flags,
+	    lx_os_irq_count(0), lx_os_irq_count(1), lx_os_irq_count(2),
+	    lx_os_irq_count(3), lx_os_irq_count(5), lx_os_irq_count(9));
 
 	if (lx_os_option("wifi_station") || lx_os_option("wifi")) {
 		ret = lx_station_offer();
@@ -559,13 +642,15 @@ lx_start(void)
 void
 lx_stop(void)
 {
-	bus.looking = false;
+	bus.napi_enabled = false;
+	__sync_synchronize();
 	if (bus.ar != NULL) {
 		lx_station_withdraw();
 		lx_station_leave();
 		ath10k_core_unregister(bus.ar);
 		bus.ar = NULL;
 	}
+	lx_os_irq_detach_all();
 }
 
 int

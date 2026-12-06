@@ -1,7 +1,6 @@
 # Redmi Note 11 Pro 5G / POCO X4 Pro 5G (`veux`): port notes
 
-**Status: nothing built or booted on a veux yet.** Every value below comes from a source
-listed beside it. Check each one against your own phone's live device tree before using it.
+**Status (2026-12-06): standalone iOS 16.5 boots from UFS (`boot_b`) with persistent `/private/var`, 8-core big.LITTLE scheduling + cpufreq, Adreno 619 Metal/OpenGL ES + 650 MHz GPU + zero-copy DPU scanout + hardware OLED brightness, GT9896 touch + PMIC buttons, WCN3990 Wi-Fi (2.4 GHz + 5 GHz 802.11ac VHT80, autoconnect, status-bar signal bars), and clean hardware shutdown/power-off.** Every earlier bring-up note below is preserved in chronological order.
 
 ## Hardware
 
@@ -445,14 +444,22 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
    - Pitfall: XNU keeps 607 characters of the command line. A tree with uncommitted changes adds `-dirty` to
      `hakios_kver`; once that cut `fb_intf=0x5e6b800` to `fb_intf=0x5e` and `beamProbe` panicked on the unaligned
      read. `ufs=2` is ours to pass (the loader does not add it); `metal_fps=1` was dropped to make room.
-5. Battery level from the fuel gauge.
-6. Audio.
-7. Haptics (AW8624).
-8. Bluetooth.
-9. Cellular.
-10. Wi-Fi (WCN3990, malmo's ath10k shim).
-11. NFC.
-12. Camera.
+5. Wi-Fi (WCN3990 over SM6375 MPSS/ICNSS + `ath10k` SNOC) and clean hardware shutdown — **DONE & VERIFIED STANDALONE ON `boot_b` (2026-12-06):**
+   - **MPSS modem firmware seeding:** Seeded all 378 modem firmware files (123 MB) into `/private/var/fw` on the persistent HFS+ data volume (`ufs_darwin_data`) via one-shot `seed_fw=1` in `userland/src/init.c` (`logs/181642-run.log`, 0 errors, cleanly unmounted). `devices/veux/modem.args` configures MPSS/IPA/SMEM/IPCC for SM6375.
+   - **WCN3990 SNOC IRQs & power rails:** Wired real GIC SPIs (`32 + 0x166`..`0x171`, level-high) in `wifi/lx/src/lx_bus_ath10k.c` + `drivers/wifi/hakios.lx.c` so CE registers are only touched when WCN3990 is awake. Added `hakios_rpm_vote_ldo()` in `drivers/gpu/hakios.adreno.c` and voted all missing/undervolted WCN3990 rails from `veux`'s stock DTB in `drivers/wifi/hakios.wifi.c` (`vdd-cx-mx` `pmr735a_l2` 704 mV, `vdd-smps` `pm6125_s5` 952 mV, `vdd-1.3-rfa` `pm6125_l2` 1304 mV, `vdd-3.3-ch1` `pm6125_l21` 3312 mV).
+   - **5 GHz 802.11ac VHT80 fix:** In `drivers/wifi/hakios.wlfw.c`, disabled `WLFW_WLAN_INI_REQ` (`enablefwlog`) on Blair (matching Linux `ath10k`, which leaves it off — turning it on made `wlanmdsp.mbn` crash in `htc.c` `HifLayerSendDoneCallback` at `PC=0xb01c902c` ~18 ms after 5 GHz `WMI_VDEV_START`) and set `msa_size = 0x200000` (2 MB, matching `veux` DTB `wlan@86500000`). Verified 80 MHz VHT80 join on channel 36 (5180 MHz / 5210 MHz center) in 247 ms (`logs/222922-run.log`, user verified standalone on `boot_b`).
+   - **iOS `wifid` / `configd` integration:** Added `HakiosWLANHoldRegistry()` / `HakiosWLANReleaseRegistry()` (`adjustBusy(±1)`) in `drivers/wifi/hakios.wlan.cpp` + `hakios.wifi.c` so `configd` waits for `en0` before marking the registry quiet (fixes infinite Wi-Fi spinner and enables DHCP + autoconnect). Set `APPLE80211_UNIT_DBM` on `IOC_RSSI`, implemented `IOC_NOISE` (-95 dBm) and `IOC_RSSI_BOUNDS` (`min=-100, max=-30, threshold=-80`) in `drivers/wifi/hakios.apple80211.c` so filled 1–3 Wi-Fi signal bars appear in the status bar. Fixed join-scan dwell (120/150 ms) and duplicate Auth frames in `wifi/lx/src/lx_80211.c`.
+   - **Clean kernel shutdown & hardware power-off:**
+     - Skipped `MNT_RDONLY` mounts during `vfs_unmountall(nonsystem)` (`bsd/vfs/vfs_subr.c`) so `/private/var` (HFS+) flushes & unmounts cleanly without ripping `/private/preboot/Cryptexes/OS` out from under live `launchd` (`SIGBUS` panic).
+     - Fixed `xnu/files/bsd/miscfs/apfs/apfs_vfsops.c` to hold a `usecount` (`vnode_ref`) instead of an `iocount` on `/dev/ufs_darwin`, eliminating the `vflush(/dev, FORCECLOSE)` deadlock during `vfs_unmountall(system)` (`logs/221744-run.log`).
+     - Added PSCI `SYSTEM_OFF` / `SYSTEM_RESET` (`xnu/files/osfmk/arm64/psci_smp.c`) and Qualcomm SM6375 PM6125 PON (`0x5a/0x5b` via SPMI chnl 338) + SoC `PS_HOLD` (`0x0440b000`) hardware power-off (`hakios_pmic_poweroff()` in `drivers/input/hakios.buttons.c`), called from `halt_all_cpus()` (`osfmk/arm64/machine_routines.c`) after cleanly stopping Wi-Fi/modem/ADSP/GPU/UFS on standalone boots (`!loader_return_after`). Verified full hardware power-off standalone on `boot_b` (user report).
+6. Next up (remaining hardware bring-up):
+   - **Battery level & charging** from the fuel gauge (`hakios.battery.c` / QG on PM6125).
+   - **Audio** (ADSP + bolero + wcd937x/wcd938x codec + speaker amp `aw882xx`/`fs19xx` on `i2c@4c90000`).
+   - **Haptics** (Awinic AW8624 at `0x5a` on `i2c@4a80000`).
+   - **Bluetooth** (WCN3990 UART/IBS + BT bring-up).
+   - **Cellular** (MPSS NAS/UIM/SIM/data path — modem already boots and responds to QMI).
+   - **Touch edge calibration** (ios-sweet patch 0071), **NFC**, and **Camera**.
 
 ## Risks
 

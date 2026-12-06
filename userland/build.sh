@@ -500,12 +500,14 @@ if [ -f ../fw-wifi/wpss.mdt ]; then
 	# SHARE=1: leave it out, for an image that is going to somebody else -- it is a passphrase
 	if [ -z "$SHARE" ] && [ -f ../fw-wifi/network ]; then install -m 0600 ../fw-wifi/network root/fw/network; fi
 fi
-# Moto G85 (SM6375 / Blair): copy wlanmdsp.mbn, bdwlan_malmo_ipa.bin, regdb.bin
+# SM6375 / Blair (WCN3990): copy wlanmdsp.mbn, board data (bdwlan.bin or bdwlan_malmo_ipa.bin), regdb.bin
 for fw_dir in ../fw-wifi fw-wifi; do
 	if [ -f "$fw_dir/wlanmdsp.mbn" ]; then
 		mkdir -p root/fw
 		install -m 0644 "$fw_dir/wlanmdsp.mbn" root/fw/
-		[ -f "$fw_dir/bdwlan_malmo_ipa.bin" ] && install -m 0644 "$fw_dir/bdwlan_malmo_ipa.bin" root/fw/
+		for bdf in bdwlan.bin bdwlan_malmo_ipa.bin; do
+			[ -f "$fw_dir/$bdf" ] && install -m 0644 "$fw_dir/$bdf" root/fw/
+		done
 		[ -f "$fw_dir/regdb.bin" ] && install -m 0644 "$fw_dir/regdb.bin" root/fw/
 		rm -f root/fw/network
 		if [ -z "$SHARE" ] && [ -f "$fw_dir/network" ]; then install -m 0600 "$fw_dir/network" root/fw/; fi

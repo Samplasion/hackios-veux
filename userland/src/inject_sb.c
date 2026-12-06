@@ -53,7 +53,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
 #include <sys/sysctl.h>
+#include <sys/ucontext.h>
 #include <unistd.h>
 
 /* where what is said goes: the standard error, which is the console's for SpringBoard (an application's is nowhere) */
@@ -2115,6 +2117,116 @@ caenv(void)
 	}
 }
 
+/*
+ * CoreImage in SpringBoard. With no Metal device in the process -[CIContext initWithOptions:] takes its OpenGL ES back end,
+ * and the GL functions CI::GLContext::init then calls are read out of an EAGLContext that has none here (only the window
+ * server is given Mesa's): the first one, glDisable, is a jump to 0. What asks is UIKit drawing a symbol with a style
+ * preset, through +[CUIShapeEffectStack sharedCIContext]; one such symbol on the screen and SpringBoard died 10 s after each
+ * start, a black screen (veux, the Darwin volume as the root with Wi-Fi up, 2026-12-06, logs/183736-run.log).
+ * So without a device a styled symbol is the plain one, and whoever else asks for a CIContext is told there is none, which
+ * the method's own failure path answers too. (The object allocated for it is left alone: it was never initialized.)
+ */
+static id (*original_ci_context)(id self, SEL selector, id options);
+static id (*original_style_presets)(id self, SEL selector, id presets, id tint, id traits);
+
+static BOOL
+has_metal(void)
+{
+	static dispatch_once_t once;
+	static BOOL has;
+
+	dispatch_once(&once, ^{
+		id (*device)(void) = (id (*)(void))dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
+
+		has = device != NULL && device() != NULL;
+		say("hakios: SpringBoard: %s\n", has ? "a Metal device: CoreImage as it is" :
+		    "no Metal device: symbols without their style presets, no CoreImage contexts");
+	});
+	return has;
+}
+
+static id
+ci_context(id self, SEL selector, id options)
+{
+	return has_metal() ? original_ci_context(self, selector, options) : NULL;
+}
+
+static id
+style_presets(id self, SEL selector, id presets, id tint, id traits)
+{
+	return has_metal() ? original_style_presets(self, selector, presets, tint, traits) : self;
+}
+
+/*
+ * Where SpringBoard died: as in the window server (inject.c, say_the_fault), no crash report arrives, and a SpringBoard
+ * that faults a few seconds after its start is a black screen with nothing to go on (veux, 2026-12-06,
+ * logs/182650-run.log). One line: the address touched, where, and the callers by their frame pointers, as in the shared
+ * cache as built ("ipsw dyld a2s") or, for an image outside it, as name+offset. On a stack of its own, so that a main
+ * thread that ran out of its stack can say so too. Then the signal kills the process as before.
+ */
+static size_t
+fault_where(char *line, size_t size, uintptr_t pc)
+{
+	Dl_info info;
+	size_t length = 0;
+	uintptr_t cache = (uintptr_t)_dyld_get_shared_cache_range(&length);
+	const char *image;
+
+	if (pc >= cache && pc < cache + length) {
+		return (size_t)snprintf(line, size, " %#lx", pc - slide);
+	}
+	if (dladdr((const void *)pc, &info) != 0 && info.dli_fname != NULL) {
+		image = strrchr(info.dli_fname, '/');
+		return (size_t)snprintf(line, size, " %s+%#lx", image != NULL ? image + 1 : info.dli_fname,
+		    pc - (uintptr_t)info.dli_fbase);
+	}
+	return (size_t)snprintf(line, size, " ?%#lx", pc);
+}
+
+static void
+say_the_fault(int number, siginfo_t *info, void *context_in)
+{
+	ucontext_t *context = context_in;
+	char line[1200];
+	size_t at;
+
+	signal(number, SIG_DFL);        /* (a fault in here ends it at once) */
+	at = (size_t)snprintf(line, sizeof(line), "hakios: SpringBoard[%d]: SIGNAL %d at %p, %s thread, sp %#lx, x0 %#lx; pc, lr, callers:",
+	    getpid(), number, info != NULL ? info->si_addr : NULL, pthread_main_np() ? "the main" : "another",
+	    (unsigned long)context->uc_mcontext->__ss.__sp, (unsigned long)context->uc_mcontext->__ss.__x[0]);
+	at += fault_where(line + at, sizeof(line) - at, (uintptr_t)context->uc_mcontext->__ss.__pc);
+	at += fault_where(line + at, sizeof(line) - at, (uintptr_t)context->uc_mcontext->__ss.__lr);
+	for (uintptr_t fp = (uintptr_t)context->uc_mcontext->__ss.__fp, i = 0; i < 24 && fp != 0 && (fp & 7) == 0 &&
+	    at < sizeof(line) - 100; i++) {
+		uintptr_t next = ((uintptr_t *)fp)[0], ret = ((uintptr_t *)fp)[1];
+
+		if (ret == 0) {
+			break;
+		}
+		at += fault_where(line + at, sizeof(line) - at, ret);
+		fp = next > fp ? next : 0;
+	}
+	say("%s\n", line);
+	raise(number);
+}
+
+static void
+watch_for_faults(void)
+{
+	static const int signals[] = { SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGTRAP };
+	static char own_stack[65536];
+	stack_t stack = { .ss_sp = own_stack, .ss_size = sizeof(own_stack), .ss_flags = 0 };
+	struct sigaction action;
+
+	memset(&action, 0, sizeof(action));
+	action.sa_sigaction = say_the_fault;
+	action.sa_flags = SA_SIGINFO | SA_RESETHAND | SA_ONSTACK;
+	sigaltstack(&stack, NULL);
+	for (unsigned i = 0; i < sizeof(signals) / sizeof(signals[0]); i++) {
+		sigaction(signals[i], &action, NULL);
+	}
+}
+
 __attribute__((constructor))
 static void
 hakios_springboard_init(void)
@@ -2153,6 +2265,7 @@ hakios_springboard_init(void)
 	 */
 	load_tweaks();
 	slide = (uintptr_t)_dyld_get_shared_cache_range(&length) - CACHE_BASE;
+	watch_for_faults();
 	activation = replace_method("SBLockdownManager", "_setupActivationState", 0x1c4bc8dfcUL, (IMP)setup_activation_state);
 	original_set_setup_required_reason = (void (*)(id, SEL, long))replace_method("SBSetupManager",
 	    "_setSetupRequiredReason:", 0x1c4cdd3a4UL, (IMP)set_setup_required_reason);
@@ -2165,6 +2278,13 @@ hakios_springboard_init(void)
 	wallpaper_freeze();
 	original_lock_long_press = (void (*)(id, SEL, id))replace_method("SBLockHardwareButton", "longPress:", 0x1c4f6ab44UL,
 	    (IMP)lock_long_press);
+	original_ci_context = (id (*)(id, SEL, id))replace_method("CIContext", "initWithOptions:", 0x19497ef1cUL, (IMP)ci_context);
+	original_style_presets = (id (*)(id, SEL, id, id, id))replace_method("UIImage",
+	    "_imageWithStylePresets:tintColor:traitCollection:", 0x1896e1488UL, (IMP)style_presets);
+	if (original_ci_context == NULL || original_style_presets == NULL) {
+		say("hakios: SpringBoard: CoreImage's guard is INCOMPLETE (context %d, presets %d)\n", original_ci_context != NULL,
+		    original_style_presets != NULL);
+	}
 	poster_switcher = replace_method("SBMainDisplayPolicyAggregator", "_allowsCapabilityPosterSwitcherWithExplanation:",
 	    0x1c507e0fcUL, (IMP)poster_switcher_allowed);
 	original_switcher_wallpaper_overlay = (void (*)(id, SEL))replace_method("SBAppSwitcherPageView",

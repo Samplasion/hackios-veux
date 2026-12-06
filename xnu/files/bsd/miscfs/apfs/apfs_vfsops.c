@@ -1288,11 +1288,14 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 		}
 		if (error == 0) {
 			/*
-			 * The iocount from the lookup is kept for as long as the volume is
-			 * mounted; apfs_unmount() closes and drops it.
+			 * Hold a usecount (not an iocount) on the backing device for as long as
+			 * the volume is mounted so vflush(/dev, FORCECLOSE) during shutdown can
+			 * reclaim devfs before the root filesystem unmounts without deadlocking
+			 * in vnode_drain().
 			 */
 			error = apfs_mount_common(mp, vp, ctx, container, volume);
 			if (error == 0) {
+				vnode_ref(vp);
 				APFS_MP(mp)->am_owns_devvp = true;
 				APFS_MP(mp)->am_shares_devvp = shared;
 				/* what mount(8) and df show as where it came from */
@@ -1311,9 +1314,7 @@ apfs_mount(mount_t mp, vnode_t devvp, user_addr_t data, vfs_context_t ctx)
 				(void)VNOP_CLOSE(vp, FREAD, ctx);
 			}
 		}
-		if (error != 0) {
-			vnode_put(vp);
-		}
+		vnode_put(vp);
 	} else if (vp != NULLVP) {
 		vnode_put(vp);
 	}
@@ -1343,10 +1344,15 @@ apfs_unmount(mount_t mp, int mntflags, vfs_context_t ctx)
 	lck_mtx_unlock(&apfs_pool_lock);
 	vfs_setfsprivate(mp, NULL);
 	if (am->am_owns_devvp && am->am_devvp != NULLVP) {
-		if (!am->am_shares_devvp) {
-			(void)VNOP_CLOSE(am->am_devvp, FREAD, ctx);
+		if (vnode_get(am->am_devvp) == 0) {
+			if (!am->am_shares_devvp) {
+				(void)VNOP_CLOSE(am->am_devvp, FREAD, ctx);
+			}
+			vnode_rele(am->am_devvp);
+			vnode_put(am->am_devvp);
+		} else {
+			vnode_rele(am->am_devvp);
 		}
-		vnode_put(am->am_devvp);
 	}
 	apfs_free_mount(am);
 	return 0;

@@ -1011,6 +1011,23 @@ mount_writable(void)
 		ok = 1;
 		check(ok, "mount the data volume on /private/var");
 		keep_clock();
+		if (boot_arg("seed_fw") != NULL && lstat("/fw/modem.mdt", &st) == 0) {
+			int fw_files = 0;
+			long um;
+
+			if (lstat("/private/var/fw", &st) == 0) {
+				empty_tree("/private/var/fw", 0);
+				rmdir("/private/var/fw");
+			}
+			printf("  seed_fw: copying /fw to /private/var/fw on persistent data volume...\n");
+			check(copy_tree("/fw", "/private/var/fw", &fw_files), "seed /private/var/fw");
+			printf("  seed_fw: copied %d files to /private/var/fw\n", fw_files);
+			mini_syscall(36, 0, 0, 0, 0, 0, 0); /* SYS_sync */
+			um = mini_syscall(159, (long)"/private/var", 0, 0, 0, 0, 0); /* SYS_unmount */
+			check(um == 0, "unmount /private/var cleanly");
+			printf("\n=== seed_fw: done (%d checks, %d failed) ===\n", checks, failures);
+			reboot(RB_HALT);
+		}
 	} else {
 		ok = mount("ramfs", "/private/var", 0, NULL) == 0;
 		if (!ok) {

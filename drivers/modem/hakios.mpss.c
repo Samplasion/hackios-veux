@@ -1079,7 +1079,10 @@ root_file(const char *name, uint64_t *size)
 	}
 	snprintf(path, sizeof(path), "/fw/%s", name);
 	if (vnode_lookup(path, 0, &vnode, context) != 0) {
-		return NULL;
+		snprintf(path, sizeof(path), "/private/var/fw/%s", name);
+		if (vnode_lookup(path, 0, &vnode, context) != 0) {
+			return NULL;
+		}
 	}
 	VATTR_INIT(&attributes);
 	VATTR_WANTED(&attributes, va_data_size);
@@ -1316,7 +1319,7 @@ scm(const char *what, uint64_t function, uint64_t arguments, uint64_t first, uin
 	printf("mpss: %u: about to ask TrustZone %s: smc %#llx, arguments %#llx, %#llx, %#llx\n", step, what, function, first,
 	    second, third);
 	snprintf(last_write, sizeof(last_write), "step %u asked TrustZone %#llx(%#llx, %#llx)", step, function, first, second);
-	for (int i = 0; i < 100; i++) {
+	for (int i = 0; i < 100000; i++) {
 		register uint64_t x0 __asm__("x0") = i == 0 ? function : SCM_INTERRUPTED;
 		register uint64_t x1 __asm__("x1") = arguments;
 		register uint64_t x2 __asm__("x2") = first;
@@ -1453,6 +1456,7 @@ dsp_shutdown(const char *why)
 	if (result != 0 || answer != 0) {
 		printf("mpss: %u: TRUSTZONE DOES NOT SHUT THE MODEM DOWN: the call returns %d, its answer is %#llx\n", step, result,
 		    answer);
+		dsp_started = false;
 		return false;
 	}
 	printf("mpss: %u: THE MODEM IS SHUT DOWN\n", step);
@@ -2704,6 +2708,9 @@ ipa_firmware_load(void)
 	bool ok = false;
 	char fw[80];
 
+	if (pe_arm_get_soc_base_phys() == HAKIOS_SOC_BASE_BLAIR) {
+		ipa_fw_memory = 0x8b600000u;
+	}
 	PE_parse_boot_argn("modem_ipa_fw_at", &ipa_fw_memory, sizeof(ipa_fw_memory));
 	ipa_fw_size = ipa_fw_memory == 0x8b700000u ? 0x1a000u : 0x10000u;
 	announce("turn the IPA's clock on (RPMh), load the IPA's firmware (image 15) into its memory and have TrustZone start it, as "
@@ -4100,7 +4107,7 @@ link_stop(void)
 #define RMTFS_VERSION           1
 #define RMTFS_INSTANCE          0
 #define RMTFS_SECTOR            512
-#define RMTFS_BUFFER_SIZE       0x280000u       /* dt: reg of qcom,rmtfs_sharedmem@0 */
+#define RMTFS_BUFFER_SIZE       0x400000u       /* 4 MB (redwood needs 2.5 MB, veux rfsa asks for 3 MB) */
 #define RMTFS_OPEN              1
 #define RMTFS_CLOSE             2
 #define RMTFS_RW_IOVEC          3
@@ -4201,7 +4208,7 @@ rmtfs_buffer_make(void)
 	if (rmtfs_window != NULL) {
 		return true;
 	}
-	rmtfs_buffer_pa = RMTFS_BUFFER_PA_DEFAULT;
+	rmtfs_buffer_pa = pe_arm_get_soc_base_phys() == HAKIOS_SOC_BASE_BLAIR ? 0x89300000ull : RMTFS_BUFFER_PA_DEFAULT;
 	PE_parse_boot_argn("modem_buffer", &rmtfs_buffer_pa, sizeof(rmtfs_buffer_pa));      /* (another region, to try) */
 	rmtfs_window = (volatile uint8_t *)ml_io_map_unmappable((vm_offset_t)rmtfs_buffer_pa, RMTFS_BUFFER_SIZE, VM_WIMG_WCOMB);
 	if (rmtfs_window == NULL) {
@@ -4496,6 +4503,22 @@ rmtfs_receive(__unused void *context, uint32_t node, uint32_t port, const void *
 		tlv[3] = 0;
 		extra = 4;
 		break;
+	case 7: { /* Xiaomi/Qualcomm RMTFS get single-sim tag: optional TLV 0x10 (1=single SIM, 2=dual SIM) */
+		uint32_t sim_tag = 2;
+
+		PE_parse_boot_argn("modem_sim_tag", &sim_tag, sizeof(sim_tag));
+		printf("mpss: rmtfs: request 0x7 (%zu bytes):", length);
+		for (size_t i = 0; i < length && i < 32; i++) {
+			printf(" %02x", m[i]);
+		}
+		printf(" -> answering OK (tlv 0x10, len 1, val %u)\n", sim_tag);
+		tlv[0] = 0x10;
+		tlv[1] = 1;
+		tlv[2] = 0;
+		tlv[3] = (uint8_t)sim_tag;
+		extra = 4;
+		break;
+	}
 	default:
 		printf("mpss: rmtfs: a request this does not know (%#x, %zu bytes)\n", message, length);
 		result = QMI_RESULT_FAILURE;
@@ -6039,6 +6062,20 @@ pdr_client_receive(__unused void *context, uint32_t node, uint32_t port, const v
 		}
 		tell("mpss: pdr: STATE_UPDATED_IND for \"%s\" (state %#x, txn_id %u)! Replying with SET_ACK_REQ (0x23)...\n",
 		    path_buf, new_state, t_id);
+		if (new_state == 0x0fffffffu) {
+			static const uint32_t crash_items[] = { 421, 605, 611 };
+			for (unsigned ci = 0; ci < 3; ci++) {
+				uint32_t csz = 0, cat = smem_item(crash_items[ci], &csz);
+				if (cat != 0 && csz != 0) {
+					char cbuf[257];
+					bzero(cbuf, sizeof(cbuf));
+					smem_peek(cat, cbuf, csz < sizeof(cbuf) - 1 ? csz : sizeof(cbuf) - 1);
+					if (cbuf[0] != 0) {
+						tell("mpss: pdr: SMEM item %u (%u bytes): \"%s\"\n", crash_items[ci], csz, cbuf);
+					}
+				}
+			}
+		}
 
 		/* Send SERVREG_SET_ACK_REQ (0x0023) */
 		uint8_t ack_pkt[64];
@@ -7284,8 +7321,23 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
 	uint64_t began = now_us();
 	unsigned services = 0;
 
-	/* (the firmware may be on the root file system, which is not mounted yet when this begins: a minute at most) */
+	/* (the firmware may be on the root or persistent /private/var/fw, mounted shortly after rootvnode) */
 	for (unsigned waited = 0; waited < 300 && rootvnode == NULLVP; waited++) {
+		sleep_ms(200);
+	}
+	for (unsigned waited = 0; waited < 75 && rootvnode != NULLVP; waited++) {
+		vfs_context_t context = vfs_context_kernel();
+		vnode_t vnode = NULLVP;
+		uint64_t sz = 0;
+
+		if (hakios_image_file("fw", "modem.mdt", &sz, NULL) != NULL) {
+			break;
+		}
+		if (vnode_lookup("/fw/modem.mdt", 0, &vnode, context) == 0 ||
+		    vnode_lookup("/private/var/fw/modem.mdt", 0, &vnode, context) == 0) {
+			vnode_put(vnode);
+			break;
+		}
 		sleep_ms(200);
 	}
 	run_steps();
@@ -7331,6 +7383,9 @@ soc_override(void)
 	 * thread on 13 November right after the IPA's clock. Boot-args below still win.
 	 */
 	if (pe_arm_get_soc_base_phys() == HAKIOS_SOC_BASE_BLAIR) {
+		if (ipcc.base == 0) {
+			ipcc.phys = 0x00208000u;
+		}
 		if (smem_lock.base == 0) {
 			smem_lock.phys = 0x00343000u;
 		}

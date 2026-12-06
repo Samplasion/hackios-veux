@@ -1691,7 +1691,11 @@ hm_ca_metallib(void)
 			for (end = at; *end != '\0' && *end != ' '; end++) {
 			}
 			*end = '\0';
-			if (*at != '\0') path = [[NSString alloc] initWithUTF8String:at];
+			if (strcmp(at, "sim") == 0) {
+				path = @"/redwood/share/ca-share-sim/QuartzCore-default.metallib";
+			} else if (*at != '\0') {
+				path = [[NSString alloc] initWithUTF8String:at];
+			}
 		}
 	});
 	return path;

@@ -314,6 +314,14 @@ get(struct apple80211req *request)
 		}
 		return give(request, bits, sizeof(bits));
 	}
+	case 106: {                             /* RSSI bounds for wifid signal-bar scaling (RSSI_MIN, RSSI_MAX, RSSI_THRESHOLD) */
+		struct {
+			uint32_t version;
+			int32_t rssi_min, rssi_max, rssi_threshold;
+		} answer = { .version = 1, .rssi_min = -100, .rssi_max = -30, .rssi_threshold = -80 };
+
+		return give(request, &answer, sizeof(answer));
+	}
 	case 19: {                              /* the radio's power: one radio. Until the driver is up it counts as on: it */
 		struct {                        /* is being brought up, and Darwin asks this once, early */
 			uint32_t version, radios, state[4];
@@ -423,12 +431,22 @@ get(struct apple80211req *request)
 		}
 		break;
 	}
-	case 16: {                              /* how strongly it is heard: dBm, per radio and all together, twice over */
+	case 16: {                              /* how strongly it is heard: dBm (unit 1 = APPLE80211_UNIT_DBM) */
 		struct {
 			uint32_t version, radios, unit;
 			int32_t each[4], all, each_ext[4], all_ext;
-		} answer = { .version = 1, .radios = 1, .each = { state->bss.rssi }, .all = state->bss.rssi,
+		} answer = { .version = 1, .radios = 1, .unit = 1, .each = { state->bss.rssi }, .all = state->bss.rssi,
 			     .each_ext = { state->bss.rssi }, .all_ext = state->bss.rssi };
+
+		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
+		break;
+	}
+	case 17: {                              /* noise floor: dBm (unit 1 = APPLE80211_UNIT_DBM) */
+		struct {
+			uint32_t version, radios, unit;
+			int32_t each[4], all, each_ext[4], all_ext;
+		} answer = { .version = 1, .radios = 1, .unit = 1, .each = { -95 }, .all = -95,
+			     .each_ext = { -95 }, .all_ext = -95 };
 
 		error = state->phase != HAKIOS_STA_JOINED ? ENXIO : give(request, &answer, sizeof(answer));
 		break;
@@ -651,7 +669,11 @@ hakios_apple80211_event(enum hakios_sta_event event, int status)
 
 		if (state != NULL) {
 			hakios_sta_state(state);
-			link.rssi = status == 1 ? state->bss.rssi : 0;
+			if (status == 1) {
+				link.rssi = state->bss.rssi;
+				link.noise = (uint16_t)(int16_t)-95;
+				link.snr = state->bss.rssi > -95 ? (uint16_t)(state->bss.rssi + 95) : 0;
+			}
 			kfree_data(state, sizeof(*state));
 		}
 		post(EVENT_SSID_CHANGED, NULL, 0);

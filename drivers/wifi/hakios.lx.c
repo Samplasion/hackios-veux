@@ -214,12 +214,12 @@ lx_os_option(const char *name)
 int
 lx_os_firmware(const char *name, const void **data, unsigned long *size)
 {
-	/* Synthetic IE header for WCN3990 SNOC (NON_BMI + WMI_TLV + HTT_TLV): firmware runs on MPSS */
+	/* Synthetic IE header for WCN3990 SNOC (MFP + MGMT_TX_BY_REF + NON_BMI + SINGLE_CHAN_INFO + WMI_TLV + HTT_TLV) */
 	static const uint8_t wcn3990_fw5[] = {
 		'Q', 'C', 'A', '-', 'A', 'T', 'H', '1', '0', 'K', 0, 0,
-		2, 0, 0, 0,  8, 0, 0, 0,  0, 0, 0x08, 0,  0, 0, 0, 0, /* ATH10K_FW_IE_FEATURES: bit 19 (NON_BMI) */
-		5, 0, 0, 0,  4, 0, 0, 0,  4, 0, 0, 0,                 /* ATH10K_FW_IE_WMI_OP_VERSION: TLV (4) */
-		6, 0, 0, 0,  4, 0, 0, 0,  3, 0, 0, 0,                 /* ATH10K_FW_IE_HTT_OP_VERSION: TLV (3) */
+		2, 0, 0, 0,  8, 0, 0, 0,  0, 0x10, 0x1c, 0,  0, 0, 0, 0, /* ATH10K_FW_IE_FEATURES: bits 12,18,19,20 */
+		5, 0, 0, 0,  4, 0, 0, 0,  4, 0, 0, 0,                    /* ATH10K_FW_IE_WMI_OP_VERSION: TLV (4) */
+		6, 0, 0, 0,  4, 0, 0, 0,  3, 0, 0, 0,                    /* ATH10K_FW_IE_HTT_OP_VERSION: TLV (3) */
 	};
 	if (name != NULL && strcmp(name, "ath10k/WCN3990/hw1.0/firmware-5.bin") == 0) {
 		*data = wcn3990_fw5;
@@ -388,6 +388,7 @@ extern uint64_t gic_v3_spi_count(uint32_t intid);
 static struct {
 	void (*function)(void *);
 	void *argument;
+	uint32_t intid;
 	bool attached;
 } lx_vector[LX_VECTORS];
 static uint32_t lx_irq_first;                   /* the GIC's number of vector 0; 0: no interrupts */
@@ -398,11 +399,15 @@ static LCK_MTX_DECLARE(lx_irq_lock, &lx_lock_group);
 
 /* In interrupt context: the vector masked, and the thread told. */
 static void
-lx_irq_arrived(__unused void *context, uint32_t intid)
+lx_irq_arrived(void *context, uint32_t intid)
 {
+	unsigned vector = (unsigned)(uintptr_t)context;
+
 	gic_v3_spi_mask(intid);
-	os_atomic_or(&lx_irq_pending, 1u << (intid - lx_irq_first), relaxed);
-	thread_wakeup((event_t)&lx_irq_pending);
+	if (vector < LX_VECTORS) {
+		os_atomic_or(&lx_irq_pending, 1u << vector, relaxed);
+		thread_wakeup((event_t)&lx_irq_pending);
+	}
 }
 
 static void
@@ -452,16 +457,16 @@ lx_os_irq_msi(unsigned long long *address, unsigned *data)
 }
 
 int
-lx_os_irq_attach(unsigned vector, void (*function)(void *), void *argument)
+lx_os_irq_attach_spi(unsigned vector, unsigned intid, int edge, void (*function)(void *), void *argument)
 {
 	kern_return_t kr;
 
-	if (vector >= LX_VECTORS || lx_irq_first == 0 || function == NULL) {
+	if (vector >= LX_VECTORS || intid < 32 || function == NULL) {
 		return EINVAL;
 	}
 	if (lx_irq_thread == THREAD_NULL) {
-		hakios_wifi_tell("lx: wifi_irq: THE GIC'S DISTRIBUTOR IS WRITTEN for the radio's interrupts: each vector's SPI (%u + v) edge-"
-		    "triggered, group 1, routed to this processor, then enabled\n", lx_irq_first);
+		hakios_wifi_tell("lx: wifi_irq: THE GIC'S DISTRIBUTOR IS WRITTEN for the radio's interrupts: SPI intid %u+ (%s-triggered), "
+		    "group 1, routed to this processor, then enabled\n", intid, edge ? "edge" : "level");
 		if (kernel_thread_start(lx_irq_runs, NULL, &lx_irq_thread) != KERN_SUCCESS) {
 			lx_irq_thread = THREAD_NULL;
 			return ENOMEM;
@@ -469,25 +474,36 @@ lx_os_irq_attach(unsigned vector, void (*function)(void *), void *argument)
 		thread_set_thread_name(lx_irq_thread, "wifi-irq");
 	}
 	lck_mtx_lock(&lx_irq_lock);
+	lx_vector[vector].attached = false;
+	lx_vector[vector].intid = intid;
 	lx_vector[vector].function = function;
 	lx_vector[vector].argument = argument;
-	lx_vector[vector].attached = true;
 	lck_mtx_unlock(&lx_irq_lock);
-	if ((kr = gic_v3_spi_attach(lx_irq_first + vector, true, lx_irq_arrived, NULL)) != KERN_SUCCESS) {
-		lck_mtx_lock(&lx_irq_lock);
-		lx_vector[vector].attached = false;
-		lck_mtx_unlock(&lx_irq_lock);
+	if ((kr = gic_v3_spi_attach(intid, edge != 0, lx_irq_arrived, (void *)(uintptr_t)vector)) != KERN_SUCCESS) {
 		return kr == KERN_NAME_EXISTS ? EBUSY : EINVAL;
 	}
-	gic_v3_spi_mask(lx_irq_first + vector);
+	gic_v3_spi_mask(intid);
+	os_atomic_andnot(&lx_irq_pending, 1u << vector, relaxed);
+	lck_mtx_lock(&lx_irq_lock);
+	lx_vector[vector].attached = true;
+	lck_mtx_unlock(&lx_irq_lock);
 	return 0;
+}
+
+int
+lx_os_irq_attach(unsigned vector, void (*function)(void *), void *argument)
+{
+	if (lx_irq_first == 0) {
+		return EINVAL;
+	}
+	return lx_os_irq_attach_spi(vector, lx_irq_first + vector, 1, function, argument);
 }
 
 void
 lx_os_irq_enable(unsigned vector)
 {
 	if (vector < LX_VECTORS && lx_vector[vector].attached) {
-		gic_v3_spi_unmask(lx_irq_first + vector);
+		gic_v3_spi_unmask(lx_vector[vector].intid);
 	}
 }
 
@@ -497,7 +513,7 @@ lx_os_irq_disable(unsigned vector)
 	if (vector >= LX_VECTORS || !lx_vector[vector].attached) {
 		return;
 	}
-	gic_v3_spi_mask(lx_irq_first + vector);
+	gic_v3_spi_mask(lx_vector[vector].intid);
 	if (current_thread() == lx_irq_thread) {
 		return;                         /* (from the vector's own function, or another's: nothing to wait for) */
 	}
@@ -513,7 +529,7 @@ lx_os_irq_detach_all(void)
 {
 	for (unsigned v = 0; v < LX_VECTORS; v++) {
 		if (lx_vector[v].attached) {
-			gic_v3_spi_detach(lx_irq_first + v);
+			gic_v3_spi_detach(lx_vector[v].intid);
 		}
 	}
 	lck_mtx_lock(&lx_irq_lock);
@@ -530,7 +546,7 @@ lx_os_irq_detach_all(void)
 unsigned long long
 lx_os_irq_count(unsigned vector)
 {
-	return vector < LX_VECTORS && lx_irq_first != 0 ? gic_v3_spi_count(lx_irq_first + vector) : 0;
+	return vector < LX_VECTORS && lx_vector[vector].intid != 0 ? gic_v3_spi_count(lx_vector[vector].intid) : 0;
 }
 
 /* ---- the station (sys/hakios.sta.h) --------------------------------------------------------------------- */

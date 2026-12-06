@@ -1462,9 +1462,18 @@ index d0476214e5f0..c81cadfab1d4 100644
  	if (dq->dq_id == 0) {
  		dq->dq_flags &= ~DQ_MOD;
 diff --git a/bsd/vfs/vfs_subr.c b/bsd/vfs/vfs_subr.c
-index f64d8c647365..f2e13c1aa7f3 100644
+index f64d8c647365..5fd29a1f202f 100644
 --- a/bsd/vfs/vfs_subr.c
 +++ b/bsd/vfs/vfs_subr.c
+@@ -4046,7 +4046,7 @@ unmount_callback(mount_t mp, void *arg)
+ 	strlcpy(mntname, mp->mnt_vfsstat.f_mntonname, MAXPATHLEN);
+ 
+ 	if (uip->u_only_non_system
+-	    && ((mp->mnt_flag & MNT_ROOTFS) || (mp->mnt_kern_flag & MNTK_SYSTEM))) { //MNTK_BACKS_ROOT
++	    && ((mp->mnt_flag & (MNT_ROOTFS | MNT_RDONLY)) || (mp->mnt_kern_flag & MNTK_SYSTEM))) { //MNTK_BACKS_ROOT
+ 		printf("unmount(%d) %s skipped\n", uip->u_only_non_system, mntname);
+ 		mount_iterdrop(mp);     // VFS_ITERATE_CB_DROPREF
+ 	} else {
 @@ -10995,7 +10995,7 @@ rmdir_remove_orphaned_appleDouble(vnode_t vp, vfs_context_t ctx, int * restart_f
  	uio_t auio = NULL;
  	int eofflag, siz = UIO_BUFF_SIZE, alloc_size = 0, nentries = 0;
@@ -2393,30 +2402,61 @@ index 94e91306b143..0ec1323086b7 100644
  #endif
  
 diff --git a/osfmk/arm64/machine_routines.c b/osfmk/arm64/machine_routines.c
-index e76e7e70ab9c..f331808fcde0 100644
+index e76e7e70ab9c..3ec24aafb664 100644
 --- a/osfmk/arm64/machine_routines.c
 +++ b/osfmk/arm64/machine_routines.c
-@@ -734,6 +734,9 @@ ml_get_machine_mem(void)
+@@ -734,10 +734,25 @@ ml_get_machine_mem(void)
  	return machine_info.memory_size;
  }
  
 +extern void loader_return(void);
 +extern void hakios_adreno_stop(void);
++extern void hakios_wifi_stop(void);
++extern void hakios_mpss_stop(void);
++extern void hakios_adsp_stop(void);
++extern void hakios_ufs_quiesce(void);
++extern void hakios_pmic_poweroff(bool reboot);
++#if defined(GENERIC_PSCI_SMP)
++extern void psci_system_off(void);
++extern void psci_system_reset(void);
++#endif
 +
  __attribute__((noreturn))
  void
  halt_all_cpus(boolean_t reboot)
-@@ -745,6 +748,9 @@ halt_all_cpus(boolean_t reboot)
+ {
++	uint32_t return_secs = 0;
++	bool tethered = PE_parse_boot_argn("loader_return_after", &return_secs, sizeof(return_secs)) && return_secs != 0;
++
+ 	if (reboot) {
+ 		printf("MACH Reboot\n");
+ 		PEHaltRestart(kPERestartCPU);
+@@ -745,6 +760,24 @@ halt_all_cpus(boolean_t reboot)
  		printf("CPU halted\n");
  		PEHaltRestart(kPEHaltCPU);
  	}
-+	/* No platform driver powers the machine off: hand control (and the log) back to the loader. */
++	/* Cleanly shut down radio, modem, audio DSP and GPU before powering off or returning to loader. */
++	hakios_wifi_stop();
++	hakios_mpss_stop();
++	hakios_adsp_stop();
 +	hakios_adreno_stop();
++#if defined(GENERIC_PSCI_SMP)
++	if (!tethered) {
++		hakios_ufs_quiesce();
++		__builtin_arm_wsr("DAIFSet", 0xf);
++		if (reboot) {
++			psci_system_reset();
++		} else {
++			psci_system_off();
++		}
++		hakios_pmic_poweroff(reboot != FALSE);
++	}
++#endif
 +	loader_return();
  	while (1) {
  		;
  	}
-@@ -932,6 +938,117 @@ ml_read_chip_revision(unsigned int *rev __unused)
+@@ -932,6 +965,117 @@ ml_read_chip_revision(unsigned int *rev __unused)
  #endif
  }
  
@@ -2534,7 +2574,7 @@ index e76e7e70ab9c..f331808fcde0 100644
  void
  ml_parse_cpu_topology(void)
  {
-@@ -945,6 +1062,7 @@ ml_parse_cpu_topology(void)
+@@ -945,6 +1089,7 @@ ml_parse_cpu_topology(void)
  	int64_t cluster_max_cpu_phys_id[MAX_CPU_CLUSTER_PHY_ID + 1];
  	const boolean_t cpus_boot_arg_present = PE_parse_boot_argn("cpus", &cpu_boot_arg, sizeof(cpu_boot_arg));
  	const boolean_t cpumask_boot_arg_present = PE_parse_boot_argn("cpumask", &cpumask_boot_arg, sizeof(cpumask_boot_arg));
@@ -2542,7 +2582,7 @@ index e76e7e70ab9c..f331808fcde0 100644
  
  	// The cpus=N and cpumask=N boot args cannot be used simultaneously. Flag this
  	// so that we trigger a panic later in the boot process, once serial is enabled.
-@@ -1005,6 +1123,20 @@ ml_parse_cpu_topology(void)
+@@ -1005,6 +1150,20 @@ ml_parse_cpu_topology(void)
  		cpu->phys_id = (uint32_t)ml_readprop(child, "reg", ML_READPROP_MANDATORY);
  
  		cpu->l2_access_penalty = (uint32_t)ml_readprop(child, "l2-access-penalty", 0);
@@ -2563,7 +2603,7 @@ index e76e7e70ab9c..f331808fcde0 100644
  		cpu->l2_cache_size = (uint32_t)ml_readprop(child, "l2-cache-size", 0);
  		cpu->l2_cache_id = (uint32_t)ml_readprop(child, "l2-cache-id", 0);
  		cpu->l3_cache_size = (uint32_t)ml_readprop(child, "l3-cache-size", 0);
-@@ -1107,6 +1239,7 @@ ml_parse_cpu_topology(void)
+@@ -1107,6 +1266,7 @@ ml_parse_cpu_topology(void)
  	cluster_offsets[0] = 0;
  #endif
  	assert(topology_info.boot_cpu != NULL);
@@ -2571,7 +2611,7 @@ index e76e7e70ab9c..f331808fcde0 100644
  	ml_read_chip_revision(&topology_info.chip_revision);
  
  	/*
-@@ -1427,17 +1560,15 @@ ml_processor_register(ml_processor_info_t *in_processor_info,
+@@ -1427,17 +1587,15 @@ ml_processor_register(ml_processor_info_t *in_processor_info,
  	processor_t processor = PERCPU_GET_RELATIVE(processor, cpu_data, this_cpu_datap);
  	if (!is_boot_cpu) {
  		processor_init(processor, this_cpu_datap->cpu_number, pset);
@@ -2597,7 +2637,7 @@ index e76e7e70ab9c..f331808fcde0 100644
  
  	*processor_out = processor;
  	*ipi_handler_out = cpu_signal_handler;
-@@ -2237,8 +2368,16 @@ _enable_virtual_timer(void)
+@@ -2237,8 +2395,16 @@ _enable_virtual_timer(void)
  	uint64_t cntvctl = CNTV_CTL_EL0_ENABLE; /* One wants to use 32 bits, but "mrs" prefers it this way */
  
  	__builtin_arm_wsr64("CNTV_CTL_EL0", cntvctl);

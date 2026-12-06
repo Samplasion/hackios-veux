@@ -853,6 +853,14 @@ management_received(struct lx_radio *radio, const uint8_t *f, unsigned length)
 		return;
 	}
 	if (f[0] == 0xb0 && length >= 30) {		/* authentication: algorithm, step (2: the answer), status */
+		/*
+		 * The same answer once more, after it was taken: an access point that did not hear our acknowledgement, or was asked
+		 * twice, repeats it, and it was then taken for the association's ("REFUSES (status 0)", 0 bytes of elements) and the
+		 * join given up with the association's real answer still to come (veux, 2026-12-06, logs/184307-run.log).
+		 */
+		if (radio->reached >= IEEE80211_STA_AUTH) {
+			return;
+		}
 		status = f[28] | f[29] << 8;
 		answer = (f[26] | f[27] << 8) != 2 ? ANSWER_NONE : status == 0 ? ANSWER_AUTHENTICATED : ANSWER_REFUSED;
 	} else if (f[0] == 0x10 && length >= 30) {	/* association response: capabilities, status, our number, elements */
@@ -968,6 +976,22 @@ station_up(struct lx_radio *radio)
 	}
 	if (ieee80211_hw_check(hw, SUPPORTS_RX_DECAP_OFFLOAD)) {
 		vif->offload_flags |= IEEE80211_OFFLOAD_DECAP_ENABLED;
+	}
+
+	/* Populate default regulatory TX power limits (Linux cfg80211 sets these before ops->start). */
+	for (int b = 0; b < NUM_NL80211_BANDS; b++) {
+		struct ieee80211_supported_band *band = hw->wiphy->bands[b];
+		if (band == NULL) {
+			continue;
+		}
+		for (int i = 0; i < band->n_channels; i++) {
+			if (band->channels[i].max_reg_power == 0) {
+				band->channels[i].max_reg_power = 20;
+			}
+			if (band->channels[i].max_power == 0 || band->channels[i].max_power > 20) {
+				band->channels[i].max_power = 20;
+			}
+		}
 	}
 
 	mutex_lock(&hw->wiphy->mtx);
@@ -1657,7 +1681,12 @@ station_join(struct lx_radio *radio, const struct hakios_sta_join *what)
 	}
 	lx_os_unlock();
 	for (unsigned attempt = 0; attempt < 3 && !target->found; attempt++) {
-		station_scan(radio, name, name_length, false, NULL);
+		struct hakios_sta_scan scan_opts;
+
+		bzero(&scan_opts, sizeof(scan_opts));
+		/* >=120 ms exceeds a standard 100 TU (102.4 ms) beacon interval; retry with broadcast scan for APs that miss directed probes */
+		scan_opts.dwell_ms = attempt == 0 ? 120 : 150;
+		station_scan(radio, attempt == 0 ? name : NULL, attempt == 0 ? name_length : 0, false, &scan_opts);
 	}
 	/* the choice is made: a beacon heard from here on does not change it (the join goes on with this one's address and elements) */
 	lx_os_lock();
@@ -1727,10 +1756,16 @@ station_join(struct lx_radio *radio, const struct hakios_sta_join *what)
 	if (ret == 0) {
 		vif->bss_conf.chanctx_conf = radio->channel;
 		ret = radio->ops->assign_vif_chanctx(hw, vif, &vif->bss_conf, radio->channel);
+		if (ret != 0) {
+			vif->bss_conf.chanctx_conf = NULL;
+			radio->ops->remove_chanctx(hw, radio->channel);
+		}
 	}
 	mutex_unlock(&hw->wiphy->mtx);
 	lx_tell("lx: the channel is taken, %u MHz wide around %u MHz: %d\n", radio->width, radio->channel->def.center_freq1, ret);
 	if (ret != 0) {
+		kfree(radio->channel);
+		radio->channel = NULL;
 		error = -ret;
 		goto out;
 	}

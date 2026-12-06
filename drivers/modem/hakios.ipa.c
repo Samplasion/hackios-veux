@@ -41,10 +41,13 @@
 #include <mach/vm_param.h>
 #include <pexpert/pexpert.h>
 #include <sys/systm.h>
+#include <vm/memory_types.h>
 #include <vm/vm_kern.h>
 #include <sys/hakios.ipa.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
+extern vm_offset_t pe_arm_get_soc_base_phys(void);
 extern uint64_t kvtophys(vm_offset_t va);
 extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 
@@ -807,10 +810,14 @@ hakios_ipa_data_setup(void)
 		return false;
 	}
 	if (ipa_regs == 0) {
+		if (pe_arm_get_soc_base_phys() == 0x00200000ul) {
+			ipa_regs_phys = 0x05840000ull;
+			gsi_phys = 0x05804000ull;
+		}
 		PE_parse_boot_argn("soc_ipa_base", &ipa_regs_phys, sizeof(ipa_regs_phys));
 		PE_parse_boot_argn("soc_gsi_base", &gsi_phys, sizeof(gsi_phys));
-		ipa_regs = ml_io_map(ipa_regs_phys, IPA_REGS_SIZE);
-		gsi_regs = ml_io_map(gsi_phys + GSI_FROM, GSI_SIZE);
+		ipa_regs = ml_io_map_unmappable(ipa_regs_phys, IPA_REGS_SIZE, VM_WIMG_IO);
+		gsi_regs = ml_io_map_unmappable(gsi_phys + GSI_FROM, GSI_SIZE, VM_WIMG_IO);
 	}
 	if (ipa_regs == 0 || gsi_regs == 0) {
 		printf("ipa: the registers cannot be mapped: no data path\n");

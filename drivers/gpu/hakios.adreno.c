@@ -3680,6 +3680,117 @@ gpu_rail_vote(uint32_t level)
 	}
 }
 
+/*
+ * Vote an RPM-SMD regulator on (active set) with swen, uv and ip (mA) keys.
+ * Used by Blair/WCN3990 Wi-Fi to power up vdd-3.3-ch1 (pm6125_l21, "ldoa" 21) for 5 GHz.
+ */
+void hakios_rpm_vote_ldo(uint32_t resource_type, uint32_t resource_id, uint32_t uv, uint32_t swen, uint32_t ip);
+
+void
+hakios_rpm_vote_ldo(uint32_t resource_type, uint32_t resource_id, uint32_t uv, uint32_t swen, uint32_t ip)
+{
+	static uint32_t seq = 0x57460001u;
+	struct rpm_pipe tx = { 0 }, rx = { 0 };
+	uintptr_t toc;
+	uint32_t count;
+	unsigned replies = 0;
+	bool refused = false;
+
+	{
+		uint64_t at = 0;
+
+		if (PE_parse_boot_argn("soc_ipcc", &at, sizeof(at)) && at != 0) {
+			rpm_ipcc.phys = at;
+		}
+	}
+	need(&rpm_ram);
+	need(&rpm_ipcc);
+	toc = rpm_ram.base + RPM_MSG_RAM_SIZE - RPM_TOC_SIZE;
+	count = rd(toc + 4);
+	if (rd(toc) != RPM_TOC_MAGIC || count > 16) {
+		printf("rpm: no glink table in rpm_msg_ram: no vote\n");
+		return;
+	}
+	for (uint32_t i = 0; i < count; i++) {
+		uint32_t id = rd(toc + 8 + i * 12), off = rd(toc + 12 + i * 12), size = rd(toc + 16 + i * 12);
+		struct rpm_pipe *p = id == RPM_TX_FIFO_ID ? &tx : id == RPM_RX_FIFO_ID ? &rx : NULL;
+
+		if (p != NULL && off + size <= RPM_MSG_RAM_SIZE && size > 8) {
+			p->tail = rpm_ram.base + off;
+			p->head = rpm_ram.base + off + 4;
+			p->fifo = rpm_ram.base + off + 8;
+			p->size = size - 8;
+		}
+	}
+	if (tx.fifo == 0 || rx.fifo == 0 || !(rd(tx.head) >= 56 && rd(rx.head) >= 72)) {
+		printf("rpm: \"rpm_requests\" not open: no vote\n");
+		return;
+	}
+	{
+		struct {
+			uint16_t cmd, channel;
+			uint32_t intent;
+			uint32_t chunk, left;
+			uint32_t service, length;
+			uint32_t msg_id, set, resource_type, resource_id, data_length;
+			uint32_t k1, l1, v1;
+			uint32_t k2, l2, v2;
+			uint32_t k3, l3, v3;
+		} req = {
+			.cmd = 9, .channel = 1, .intent = 0, .chunk = 64, .left = 0,
+			.service = 0x00716572u, /* "req" */
+			.length = 56, .msg_id = seq++, .set = 0,
+			.resource_type = resource_type,
+			.resource_id = resource_id, .data_length = 36,
+			.k1 = 0x6e657773u, .l1 = 4, .v1 = swen, /* "swen" */
+			.k2 = 0x00007675u, .l2 = 4, .v2 = uv,   /* "uv" */
+			.k3 = 0x00007069u, .l3 = 4, .v3 = ip,   /* "ip" */
+		};
+
+		printf("rpm: voting %#x id %u (swen=%u uv=%u ip=%u)\n", resource_type, resource_id, swen, uv, ip);
+		if (!rpm_write(&tx, &req, sizeof(req))) {
+			printf("rpm: no room in tx pipe\n");
+			return;
+		}
+	}
+	for (unsigned ms = 0; ms < 500 && replies < 1; ms++) {
+		while (rpm_avail(&rx) >= 8) {
+			uint16_t hdr[4];
+			uint32_t skip = 8, words[16] = { 0 };
+
+			rpm_read(&rx, hdr, 8, false);
+			if (hdr[0] == 9) {
+				uint32_t data[4];
+
+				if (rpm_avail(&rx) < 16) {
+					break;
+				}
+				rpm_read(&rx, data, 16, false);
+				skip = 16 + data[2];
+			} else if (hdr[0] == 5) {
+				skip = 16;
+			}
+			if (rpm_avail(&rx) < ((skip + 7) & ~7u)) {
+				break;
+			}
+			rpm_read(&rx, words, skip < sizeof(words) ? skip : sizeof(words), false);
+			{
+				uint32_t t = rd(rx.tail);
+
+				settle();
+				wr(rx.tail, (t + ((skip + 7) & ~7u)) % rx.size);
+				settle();
+			}
+			replies++;
+			for (unsigned w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
+				refused |= words[w] == 0x00727265u;
+			}
+		}
+		sleep_ms(1);
+	}
+	printf("rpm: %u replies%s\n", replies, refused ? " (ERROR)" : " (ok)");
+}
+
 /* ---- all of it together ---------------------------------------------------------------------------- */
 
 static bool(*const steps[])(void) = {

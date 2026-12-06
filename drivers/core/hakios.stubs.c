@@ -32,6 +32,10 @@ void hakios_ufs_quiesce(void);
 void hakios_var_save_on_return(void);
 void hakios_mic_quiesce(void);
 void HakiosWLANStart(const char *interface, const uint8_t *address);
+void HakiosWLANHoldRegistry(void);
+void HakiosWLANReleaseRegistry(void);
+void hakios_rpm_vote_ldo(uint32_t resource_type, uint32_t resource_id, uint32_t uv, uint32_t swen, uint32_t ip);
+void hakios_pmic_poweroff(bool reboot);
 
 #ifndef HAKIOS_VIRTIO_INPUT
 void hakios_virtio_input_init(void) {}
@@ -47,6 +51,7 @@ void hakios_gt9896_init(void) {}
 
 #ifndef HAKIOS_BUTTONS
 void hakios_buttons_init(void) {}
+void hakios_pmic_poweroff(__unused bool reboot) {}
 #endif
 
 #ifndef HAKIOS_UFS
@@ -78,6 +83,7 @@ void hakios_adreno_init(void) {}
 void hakios_adreno_quiesce(void) {}
 void hakios_adreno_stop(void) {}
 void hakios_adreno_minute(void) {}
+void hakios_rpm_vote_ldo(__unused uint32_t resource_type, __unused uint32_t resource_id, __unused uint32_t uv, __unused uint32_t swen, __unused uint32_t ip) {}
 #endif
 
 #ifndef HAKIOS_WIFI
@@ -86,6 +92,8 @@ void hakios_wifi_stop(void) {}
 void hakios_wifi_quiesce(void) {}
 errno_t hakios_apple80211_ioctl(__unused u_long command, __unused void *data) { return EOPNOTSUPP; }
 void HakiosWLANStart(__unused const char *interface, __unused const uint8_t *address) {}
+void HakiosWLANHoldRegistry(void) {}
+void HakiosWLANReleaseRegistry(void) {}
 #endif
 
 #ifndef HAKIOS_ADSP

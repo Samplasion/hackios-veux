@@ -41,6 +41,37 @@
 #include <libkern/c++/OSNumber.h>
 
 extern "C" void HakiosWLANStart(const char * interface, const uint8_t * address);
+extern "C" void HakiosWLANHoldRegistry(void);
+extern "C" void HakiosWLANReleaseRegistry(void);
+
+static volatile bool wlan_busy_held;
+
+/*
+ * Hold the IOKit registry busy while wifi=1 is bringing up the radio asynchronously so
+ * configd's InterfaceNamer waits for HakiosWLAN (en0) before declaring the registry quiet
+ * and creating network services. Without this, on fast 8-core boots configd declares *QUIET*
+ * before en0 attaches, never creates a Setup:/Network/Service for en0, and Settings/status bar
+ * spin forever ("failed to become routable interface") even when DHCP works.
+ */
+void
+HakiosWLANHoldRegistry(void)
+{
+	IOService * root = IOService::getServiceRoot();
+
+	if (root != NULL && __sync_bool_compare_and_swap(&wlan_busy_held, false, true)) {
+		root->adjustBusy(1);
+	}
+}
+
+void
+HakiosWLANReleaseRegistry(void)
+{
+	IOService * root = IOService::getServiceRoot();
+
+	if (root != NULL && __sync_bool_compare_and_swap(&wlan_busy_held, true, false)) {
+		root->adjustBusy(-1);
+	}
+}
 
 class IONetworkController : public IOService
 {
@@ -167,5 +198,6 @@ HakiosWLANStart(const char * interface, const uint8_t * address)
 	} else {
 		wlan->release();
 	}
+	HakiosWLANReleaseRegistry();
 	controller->release();
 }

@@ -393,7 +393,7 @@ static void
 need(struct block *b)
 {
 	if (b->base == 0) {
-		b->base = ml_io_map(b->phys, b->size);
+		b->base = ml_io_map_unmappable(b->phys, b->size, VM_WIMG_IO);
 	}
 }
 
@@ -1000,16 +1000,21 @@ static bool
 step_rpmh(void)
 {
 	const uint8_t *fw, *bd, *reg;
+	const char *bd_name = "bdwlan.bin";
 	uint64_t fw_sz = 0, bd_sz = 0, reg_sz = 0;
 
-	announce("Moto G85 survey: check firmware files in ramdisk (wlanmdsp.mbn, bdwlan_malmo_ipa.bin, regdb.bin)");
+	announce("Blair/WCN3990 survey: check firmware files in ramdisk (wlanmdsp.mbn, board data, regdb.bin)");
 
 	fw = image_file("wlanmdsp.mbn", &fw_sz);
-	bd = image_file("bdwlan_malmo_ipa.bin", &bd_sz);
+	bd = image_file(bd_name, &bd_sz);
+	if (bd == NULL) {
+		bd_name = "bdwlan_malmo_ipa.bin";
+		bd = image_file(bd_name, &bd_sz);
+	}
 	reg = image_file("regdb.bin", &reg_sz);
 
 	printf("wifi: %u: fw/wlanmdsp.mbn: %s (%llu bytes)\n", step, fw ? "FOUND" : "NOT FOUND", fw_sz);
-	printf("wifi: %u: fw/bdwlan_malmo_ipa.bin: %s (%llu bytes)\n", step, bd ? "FOUND" : "NOT FOUND", bd_sz);
+	printf("wifi: %u: fw/%s: %s (%llu bytes)\n", step, bd_name, bd ? "FOUND" : "NOT FOUND", bd_sz);
 	printf("wifi: %u: fw/regdb.bin: %s (%llu bytes)\n", step, reg ? "FOUND" : "NOT FOUND", reg_sz);
 
 	if (fw != NULL && fw_sz > 16) {
@@ -1184,7 +1189,7 @@ step_rails(void)
  * TLMM base: 0x00500000 on SM6375 / Blair (TLMM_PHYS_SM6375).
  * On Moto G85, Bluetooth WCN3990 uses qcom,bt-sw-ctrl-gpio = <&tlmm 69 0> (gpio69 = 0x45).
  */
-static struct block tlmm_blair = { "tlmm", 0x00500000, 0x300000 };
+static struct block tlmm_blair = { "tlmm", 0x00500000, 0x60000 };
 
 /*
  * TLMM GPIO register layout (SM6375 / Blair):
@@ -1778,7 +1783,7 @@ scm(const char *what, uint64_t function, uint64_t arguments, uint64_t first, uin
 	    second, third);
 	snprintf(last_write, sizeof(last_write), "step %u asked TrustZone %#llx(%#llx, %#llx)", step, function, first, second);
 	hold(true);
-	for (int i = 0; i < 100; i++) {
+	for (int i = 0; i < 100000; i++) {
 		register uint64_t x0 __asm__("x0") = i == 0 ? function : SCM_INTERRUPTED;
 		register uint64_t x1 __asm__("x1") = arguments;
 		register uint64_t x2 __asm__("x2") = first;
@@ -3434,8 +3439,18 @@ step_exchange(void)
 		}
 		hakios_qmi_set_transport(mpss_qrtr);
 		{
-			static const uint16_t check_ids[] = { 0x141, 0x14f, 0x156, 0x440, 0x441, 0x442 };
-			for (unsigned k = 0; k < 6; k++) {
+			extern void hakios_rpm_vote_ldo(uint32_t resource_type, uint32_t resource_id, uint32_t uv, uint32_t swen, uint32_t ip);
+			/* Vote all WCN3990 supplies per veux stock DTB (icnss@C800000):
+			 * vdd-cx-mx (pmr735a_l2 "ldoe" 2), vdd-smps (pm6125_s5 "smpa" 5),
+			 * vdd-1.3-rfa (pm6125_l2 "ldoa" 2 @ 1.304V), vdd-3.3-ch1 (pm6125_l21 "ldoa" 21 @ 3.312V). */
+			hakios_rpm_vote_ldo(0x656f646cu, 2, 704000, 1, 100);   /* "ldoe" 2: pmr735a_l2 */
+			hakios_rpm_vote_ldo(0x61706d73u, 5, 952000, 1, 200);   /* "smpa" 5: pm6125_s5 */
+			hakios_rpm_vote_ldo(0x616f646cu, 2, 1304000, 1, 100);  /* "ldoa" 2: pm6125_l2 (vdd-1.3-rfa) */
+			hakios_rpm_vote_ldo(0x616f646cu, 21, 3312000, 1, 100); /* "ldoa" 21: pm6125_l21 (vdd-3.3-ch1) */
+		}
+		{
+			static const uint16_t check_ids[] = { 0x141, 0x14f, 0x154, 0x156, 0x440, 0x441, 0x442 };
+			for (unsigned k = 0; k < 7; k++) {
 				int ch = spmi_channel(check_ids[k]);
 				uint8_t ctrl[7];
 				if (ch >= 0 && spmi_read(ch, 0x40, ctrl, 7) == NULL) {
@@ -4356,6 +4371,9 @@ join_given(uint64_t began)
 	kfree_data(state, sizeof(*state));
 }
 
+extern void HakiosWLANHoldRegistry(void);
+extern void HakiosWLANReleaseRegistry(void);
+
 /*
  * wifi=1: the whole of it on a thread of its own, so that the system starts meanwhile (the
  * firmware's calibration alone takes seven seconds). The steps that only look are left out.
@@ -4417,6 +4435,7 @@ whole_thread(__unused void *parameter, __unused wait_result_t result)
 	steps_over(failed == 0 ? last_step : 0);
 	step = done;
 	whole_runs = false;
+	HakiosWLANReleaseRegistry();
 	thread_terminate(current_thread());
 }
 
@@ -4465,7 +4484,9 @@ hakios_wifi_init(void)
 		hakios_lx_net_early();
 		pause_ms = watch_seconds = 0;
 		new_from = STEPS + 1;
+		HakiosWLANHoldRegistry();
 		if (kernel_thread_start(whole_thread, NULL, &thread) != KERN_SUCCESS) {
+			HakiosWLANReleaseRegistry();
 			whole_runs = false;
 			tell("wifi: no thread: the radio is not brought up\n");
 			return;

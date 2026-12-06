@@ -397,7 +397,7 @@ mission(void)
 	struct qmi_wlanfw_wlan_mode_req_msg_v01 mode;
 	struct qmi_wlanfw_wlan_mode_resp_msg_v01 mode_reply;
 
-	if (WLFW_SENDS_INI) {
+	if (WLFW_SENDS_INI && !wlfw.is_blair) {
 		bzero(&ini, sizeof(ini));
 		bzero(&ini_reply, sizeof(ini_reply));
 		ini.enablefwlog_valid = 1;
@@ -418,7 +418,7 @@ mission(void)
 			{ 1, PIPEDIR_IN, 32, 2048, CE_ATTR_FLAGS, 0 },
 			{ 2, PIPEDIR_IN, 64, 2048, CE_ATTR_FLAGS, 0 },
 			{ 3, PIPEDIR_OUT, 32, 2048, CE_ATTR_FLAGS, 0 },
-			{ 4, PIPEDIR_OUT, 512, 256, CE_ATTR_FLAGS, 0 },
+			{ 4, PIPEDIR_OUT, 256, 256, CE_ATTR_FLAGS | CE_ATTR_DIS_INTR, 0 },
 			{ 5, PIPEDIR_OUT, 1024, 64, CE_ATTR_FLAGS | CE_ATTR_DIS_INTR, 0 },
 			{ 6, PIPEDIR_INOUT, 32, 16384, CE_ATTR_FLAGS, 0 },
 			{ 7, 4, 0, 0, CE_ATTR_FLAGS | CE_ATTR_DIS_INTR, 0 },
@@ -444,8 +444,19 @@ mission(void)
 			{ ATH11K_HTC_SVC_ID_TEST_RAW_STREAMS, PIPEDIR_IN, 2 },
 			{ ATH11K_HTC_SVC_ID_HTT_DATA_MSG, PIPEDIR_OUT, 4 },
 			{ ATH11K_HTC_SVC_ID_HTT_DATA_MSG, PIPEDIR_IN, 1 },
+			{ ATH11K_HTC_SVC_ID_TEST_RAW_STREAMS, PIPEDIR_OUT, 5 },
+			{ 0x0301, PIPEDIR_IN, 9 },  /* ATH10K_HTC_SVC_ID_HTT_DATA2_MSG */
+			{ 0x0302, PIPEDIR_IN, 10 }, /* ATH10K_HTC_SVC_ID_HTT_DATA3_MSG */
+			{ 0x0600, PIPEDIR_IN, 11 }, /* ATH10K_HTC_SVC_ID_HTT_LOG_MSG */
+		};
+		/* ath10k/snoc.c target_shadow_reg_cfg_map: WCN3990_SRC_WR_IDX_OFFSET=0x3c, DST=0x40 */
+		static const struct { uint16_t id, offset; } blair_shadows[] = {
+			{ 0, 0x3c }, { 3, 0x3c }, { 4, 0x3c }, { 5, 0x3c }, { 7, 0x3c },
+			{ 1, 0x40 }, { 2, 0x40 }, { 7, 0x40 }, { 8, 0x40 }, { 9, 0x40 },
+			{ 10, 0x40 }, { 11, 0x40 },
 		};
 
+		cfg.host_version_valid = 0;
 		cfg.tgt_cfg_valid = 1;
 		cfg.tgt_cfg_len = sizeof(blair_pipes) / sizeof(blair_pipes[0]);
 		for (uint32_t i = 0; i < cfg.tgt_cfg_len; i++) {
@@ -462,8 +473,14 @@ mission(void)
 			cfg.svc_cfg[i].pipe_dir = blair_services[i].pipedir;
 			cfg.svc_cfg[i].pipe_num = blair_services[i].pipenum;
 		}
-		say("wifi: %u: the configuration: host version \"%s\", %u pipes and %u services from ath10k's WCN3990 tables; "
-		    "shadow registers: none\n", wlfw.step, cfg.host_version, cfg.tgt_cfg_len, cfg.svc_cfg_len);
+		cfg.shadow_reg_valid = 1;
+		cfg.shadow_reg_len = sizeof(blair_shadows) / sizeof(blair_shadows[0]);
+		for (uint32_t i = 0; i < cfg.shadow_reg_len; i++) {
+			cfg.shadow_reg[i].id = blair_shadows[i].id;
+			cfg.shadow_reg[i].offset = blair_shadows[i].offset;
+		}
+		say("wifi: %u: the configuration: %u pipes, %u services, %u shadow registers from ath10k's WCN3990 tables\n",
+		    wlfw.step, cfg.tgt_cfg_len, cfg.svc_cfg_len, cfg.shadow_reg_len);
 	} else {
 		cfg.tgt_cfg_valid = 1;
 		cfg.tgt_cfg_len = WLFW_PIPE_COUNT;
@@ -628,7 +645,7 @@ hakios_wlfw_exchange(uint32_t step)
 		bzero(&msa_info, sizeof(msa_info));
 		bzero(&msa_info_reply, sizeof(msa_info_reply));
 		msa_info.msa_addr = 0x86500000ull;
-		msa_info.msa_size = 0x100000u;
+		msa_info.msa_size = 0x200000u;
 		if (ask("MSA info (0x2d)", 0x002du, 32, msa_info_ei, &msa_info,
 		    qmi_wlanfw_wlan_mode_resp_msg_v01_ei, &msa_info_reply, false)) {
 			bzero(&msa_ready_req, sizeof(msa_ready_req));
@@ -685,14 +702,16 @@ hakios_wlfw_exchange(uint32_t step)
 	 */
 	/*
 	 * ath11k_qmi_event_load_bdf(): the regulatory database, then the board's data.
-	 * Blair / Moto G85: regdb.bin and bdwlan_malmo_ipa.bin (WCN3990 BDF).
+	 * Blair / SM6375 (WCN3990): optional regdb.bin and bdwlan.bin (veux) or bdwlan_malmo_ipa.bin (malmo).
 	 * Redwood / Poco X5 Pro: regdb_xiaomi.bin and bd_m20gl.elf (WCN6750 BDF).
 	 */
 	if (is_blair) {
 		uint32_t blair_bid = target.board_info_valid ? board_id : 0;
+		uint64_t bdf_sz = 0;
+		const char *bdf_name = hakios_wifi_file("bdwlan.bin", &bdf_sz) != NULL ? "bdwlan.bin" : "bdwlan_malmo_ipa.bin";
 		/* On WCN3990 / ICNSS, board_id is not reported in CAP_RESP; try file_id=0 */
 		send_file("the regulatory database", "regdb.bin", ATH11K_QMI_BDF_TYPE_REGDB, blair_bid);
-		board = send_file("the board's data", "bdwlan_malmo_ipa.bin", ATH11K_QMI_BDF_TYPE_BIN, blair_bid);
+		board = send_file("the board's data", bdf_name, ATH11K_QMI_BDF_TYPE_BIN, blair_bid);
 	} else {
 		send_file("the regulatory database", "regdb_xiaomi.bin", ATH11K_QMI_BDF_TYPE_REGDB, board_id);
 		board = send_file("the board's data", "bd_m20gl.elf", ATH11K_QMI_BDF_TYPE_ELF, board_id);
