@@ -430,6 +430,12 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
    - Fixed for it: the libraries over 4 MB (`libOSMesa.8.dylib`, `HakiosMetal`) linked to `/usr/local/redwood`,
      which Apple's volume does not have (CoreAnimation fell back to its software renderer); with `FLASHBOOT=1`
      `build.sh` now puts them in `flashboot.apfs` and links to `/private/preboot/big`.
+   - The data volume (2026-12-06, user's go-ahead): `VEUX_DARWIN_WRITE=yes tools/veux-darwin.py datavol` makes a
+     12 GB case-sensitive journaled HFS Plus volume (macOS `newfs_hfs` on an attached raw image, root's 0755
+     root) for blocks 2042368 to the end and writes only its 3 used runs (9061 blocks), each read back. Run with
+     `ufs_write=1 var_hfs=ufs_darwin_data ca_metallib=sim` (`logs/125522-run.log`, 579 characters):
+     `[ ok ] mount the data volume on /private/var`, `ufs: 43243 writes into darwin, 1500119040 bytes, read back
+     the same; 0 refused`; the user: as good as the run before.
    - Pitfall: XNU keeps 607 characters of the command line. A tree with uncommitted changes adds `-dirty` to
      `hakios_kver`; once that cut `fb_intf=0x5e6b800` to `fb_intf=0x5e` and `beamProbe` panicked on the unaligned
      read. `ufs=2` is ours to pass (the loader does not add it); `metal_fps=1` was dropped to make room.
