@@ -454,7 +454,18 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      - Fixed `xnu/files/bsd/miscfs/apfs/apfs_vfsops.c` to hold a `usecount` (`vnode_ref`) instead of an `iocount` on `/dev/ufs_darwin`, eliminating the `vflush(/dev, FORCECLOSE)` deadlock during `vfs_unmountall(system)` (`logs/221744-run.log`).
      - Added PSCI `SYSTEM_OFF` / `SYSTEM_RESET` (`xnu/files/osfmk/arm64/psci_smp.c`) and Qualcomm SM6375 PM6125 PON (`0x5a/0x5b` via SPMI chnl 338) + SoC `PS_HOLD` (`0x0440b000`) hardware power-off (`hakios_pmic_poweroff()` in `drivers/input/hakios.buttons.c`), called from `halt_all_cpus()` (`osfmk/arm64/machine_routines.c`) after cleanly stopping Wi-Fi/modem/ADSP/GPU/UFS on standalone boots (`!loader_return_after`). Verified full hardware power-off standalone on `boot_b` (user report).
 6. Next up (remaining hardware bring-up):
-   - **Battery level & charging** from the fuel gauge (`hakios.battery.c` / QG on PM6125).
+   - **Battery level & charging**: done (2026-12-06, `battery=3`, `drivers/power/hakios.battery.c`; the user, from `boot_b` with
+     no computer: the level is right, the bolt comes and goes with the cable). Not the PMIC's QG: read only, bit-banged I2C to
+     the gauge TI BQ27Z561 at `0x55` on gpio0/1 (`i2c@4a80000`) and the charger TI BQ25890 at `0x6a` on gpio4/5
+     (`i2c@4c90000`, "qcom,shared").
+     - The gauge needs a pause after each byte (100 us), or bytes arrive shifted by one bit (4343 mV read as 2270); a value is
+       taken only from two reads alike and in range. Seen: 4046 of 4411 mAh, design 5000, 329 cycles.
+     - Pitfall: the charger's bus gone to 3 s into the boot, its pins kept, hung the phone twice (`logs/230001-run.log`). 40 s
+       in, with the pins put back after each use, it answers (`logs/230515-run.log`, `logs/230813-run.log`); which of the two
+       matters is not known. Until then the phone shows as unplugged. `battery=4` says each step and waits 8 s before it;
+       `battery=2` is the gauge alone.
+     - On a computer's port the charger is held to 500 mA (register `00=08`) and the battery still loses 200-370 mA with the
+       bolt shown. Its charge current is set to 448 mA (`04=07`); nothing is written to it. A wall charger: not tried yet.
    - **Audio** (ADSP + bolero + wcd937x/wcd938x codec + speaker amp `aw882xx`/`fs19xx` on `i2c@4c90000`).
    - **Haptics** (Awinic AW8624 at `0x5a` on `i2c@4a80000`).
    - **Bluetooth** (WCN3990 UART/IBS + BT bring-up).
