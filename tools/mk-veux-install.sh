@@ -1,0 +1,31 @@
+#!/bin/bash
+# The image for veux's boot_b that starts Darwin with nobody at the cable, and still serves xl from a computer:
+# the loader with --usb --autorun=N (xnuloader/loader.c, usb_command_loop): a command from the computer within N
+# seconds and the loader is the computer's, as before; none, and it runs the kernel it carries, with the Darwin
+# volume on darwin as the root (root_apfs=ufs_darwin), /private/var on the data volume and the GPU.
+#
+# Needs: hakios-kernel, xnuloader/loader.efi, userland/root.apfs and userland/flashboot.apfs built with
+#   CRYPTEXES=flash FLASHBOOT=1 GL=1 REST=1 METAL_PLUGIN=ca EXTRA_SHARE=.../ca-share-sim userland/build.sh
+# and darwin filled (tools/veux-darwin.py; docs/veux.md, Order step 4).
+#
+# usage: tools/mk-veux-install.sh [OUT.img]     (default xnu-veux-install.img; not in the repository)
+# then, in the phone's bootloader, with the user's go-ahead:
+#   fastboot flash boot_b xnu-veux-install.img && fastboot set_active b && fastboot reboot
+set -euo pipefail
+cd "$(dirname "$0")/.."
+OUT=${1:-xnu-veux-install.img}
+AUTORUN=${AUTORUN:-10}
+for f in hakios-kernel xnuloader/loader.efi userland/root.apfs userland/flashboot.apfs; do
+	[ -f $f ] || { echo "mk-veux-install.sh: $f is missing" >&2; exit 1; }
+done
+# no loader_return_after: the kernel keeps the phone; no epoch=: the clock is what the phone's RTC says
+args="sb_delay=8 root_apfs=ufs_darwin ufs=2 $(grep -v '^#' devices/veux/metal.args | tr '\n' ' ')"
+args="$args gpu=1 metal=1 ca_metallib=sim ufs_write=1 var_hfs=ufs_darwin_data $(tr '\n' ' ' < devices/veux/soc.args)"
+args=$(echo $args)
+echo "mk-veux-install.sh: ${#args} characters of arguments (with the loader's, the kernel keeps 607)"
+[ ${#args} -le 440 ] || { echo "mk-veux-install.sh: too long" >&2; exit 1; }
+xnuloader/mkpayload.py -o install-payload.bin loader.efi=xnuloader/loader.efi kernel=hakios-kernel \
+	ramdisk=userland/root.apfs resident=userland/flashboot.apfs --usb --autorun "$AUTORUN" --cmdline "$args"
+./mkxnuimg.py --device veux -p install-payload.bin -o "$OUT"
+rm -f install-payload.bin
+ls -l "$OUT"

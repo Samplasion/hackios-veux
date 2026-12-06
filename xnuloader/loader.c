@@ -2607,6 +2607,7 @@ struct payload_info {
 	uint32_t resident_size;
 	const char *kernel_version;     /* kernel.ver: the version of the kernel in this payload (tools/kernel-version.py) */
 	int usb_mode;
+	uint32_t autorun;               /* with usb: seconds to wait for a host's first command before running the kernel */
 };
 
 static uint64_t
@@ -2686,6 +2687,8 @@ parse_payload(struct payload_info *pi, int verbose)
 			pi->checkpoint = parse_number(text, 10);  /* where the kernel should stop and come back */
 		} else if (str_eq(e->name, "usb")) {
 			pi->usb_mode = 1;                         /* stay in the loader and take commands over USB */
+		} else if (str_eq(e->name, "autorun")) {
+			pi->autorun = (uint32_t)parse_number(text, 10); /* ... unless no host speaks first: an installed boot */
 		}
 		p += sizeof(*e) + ((e->size + 15) & ~15u);
 	}
@@ -3807,7 +3810,9 @@ usb_wait(uint8_t endpoint)
 			return -1;
 		}
 		if (usb_data_timeout != 0 && READ_SYSREG(CNTVCT_EL0) - began > usb_data_timeout * freq) {
-			USB->abort_xfer(endpoint);
+			if (endpoint != 0xff) {
+				USB->abort_xfer(endpoint);
+			}
 			return -1;
 		}
 		if (msg == UsbDeviceEventTransferNotification && data.transfer.endpoint_index == endpoint) {
@@ -4125,20 +4130,40 @@ usb_poll_command(void)
 }
 
 static void
-usb_command_loop(void)
+usb_command_loop(uint32_t autorun)
 {
+	/*
+	 * autorun (seconds, 0: never): an image installed on the boot partition serves both a computer's runs (xl) and a
+	 * start with nobody at the cable -- if no command has come by then, the loop returns and the payload's own kernel
+	 * runs. Any command at all, and the loader is the computer's for good.
+	 */
+	uint64_t freq = READ_SYSREG(CNTFRQ_EL0), deadline = READ_SYSREG(CNTVCT_EL0) + autorun * freq;
+	int heard = autorun == 0;
+
 	screen_quiet = 1;
 	for (;;) {
 		char cmd[128];
 		int64_t n;
 
+		if (!heard && READ_SYSREG(CNTVCT_EL0) >= deadline) {
+			usb_data_timeout = 0;
+			print("autorun: no command from a computer in %d s: the installed kernel runs\n", (uint64_t)autorun);
+			return;
+		}
+		if (!heard) {
+			usb_data_timeout = 1;           /* short waits until the deadline */
+		}
 		if (!usb_connected) {
-			usb_wait(0xff); /* returns on the next cable state change */
+			usb_wait(0xff); /* returns on the next cable state change (or, before a command, after a second) */
 			continue;
 		}
 		n = usb_rx(usb_rx_buf, 511);
 		if (n <= 0) {
 			continue;
+		}
+		if (!heard) {
+			heard = 1;
+			usb_data_timeout = 0;
 		}
 		if (n > (int64_t)sizeof(cmd) - 1) {
 			n = sizeof(cmd) - 1;
@@ -4441,7 +4466,8 @@ efi_main(efi_handle image, efi_system_table *st)
 	int have_payload = parse_payload(&pi, 0);
 	if (have_payload && pi.usb_mode && usb_start()) {
 		flush_log();
-		usb_command_loop();
+		usb_command_loop(pi.autorun);
+		screen_quiet = 0;
 	}
 
 	/* One-shot mode: run the kernel that came with the image, then reset. */
