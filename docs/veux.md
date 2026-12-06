@@ -436,6 +436,12 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      `ufs_write=1 var_hfs=ufs_darwin_data ca_metallib=sim` (`logs/125522-run.log`, 579 characters):
      `[ ok ] mount the data volume on /private/var`, `ufs: 43243 writes into darwin, 1500119040 bytes, read back
      the same; 0 refused`; the user: as good as the run before.
+   - Installed (2026-12-06, user's go-ahead): `tools/mk-veux-install.sh` builds `xnu-veux-install.img` (loader with
+     `--usb --autorun 10`, the kernel, `root.apfs`, `flashboot.apfs` as the resident image, the flash-root command
+     line without `loader_return_after` or `epoch=`); `fastboot flash boot_b`, `set_active b` (old `boot_b` in
+     `backups/boot_b.img`). With no command from a computer in 10 s the loader runs the kernel it carries; a command
+     in time and it is xl's as before. The user: lock screen with nobody at the cable, the GPU on, settings changed
+     in the run before still set (the data volume kept them).
    - Pitfall: XNU keeps 607 characters of the command line. A tree with uncommitted changes adds `-dirty` to
      `hakios_kver`; once that cut `fb_intf=0x5e6b800` to `fb_intf=0x5e` and `beamProbe` panicked on the unaligned
      read. `ufs=2` is ours to pass (the loader does not add it); `metal_fps=1` was dropped to make room.
