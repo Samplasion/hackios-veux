@@ -90,6 +90,8 @@ static vm_offset_t tlmm;
 static uint32_t level;
 static bool is_aw8624;
 static bool broken, released, leaving;
+static uint32_t drop_at;
+static bool faulted;                    /* given up on for a fault the chip reported, not for a transfer that went wrong */
 
 /* every line to the loader's log as well (and to the console when that may be written) */
 static int say(const char *format, ...) __printflike(1, 2);
@@ -600,6 +602,7 @@ regs_write(uint8_t reg, const uint8_t *values, unsigned count)
 #define AW8624_REG_DRV_LVL      0x7b            /* CONT drive level (veux DTB: 0x6a) */
 #define AW8624_REG_DRV_LVL_OV   0x7c            /* CONT overdrive level */
 
+#define AW8624_SYSINT_UVLI      0x20
 #define AW8624_SYSINT_FAULTS    0x66            /* OVI (0x40), UVLI (0x20), OCDI (0x04), OTI (0x02) */
 #define AW8624_VEUX_F0_PRE_REG  0x0754          /* 1000000000 / (2050 * 260) = 1876 for veux 205.0 Hz LRA */
 #define AW8624_VEUX_DRV_LVL     0x6a            /* veux DTB vib_cont_drv_lev */
@@ -645,6 +648,13 @@ put(uint8_t reg, uint8_t value)
 		give_up("a register could not be read back");
 		return false;
 	}
+	for (unsigned tries = 0; is_aw8624 && after != value && tries < 3; tries++) {
+		spin_us(500);
+		if (!regs_write(reg, &value, 1) || !regs_read(reg, &after, 1)) {
+			give_up("a register could not be written again");
+			return false;
+		}
+	}
 	say("haptic: %#04x <- %#04x, reads %#04x%s\n", reg, value, after, after == value ? "" : ": NOT AS WRITTEN");
 	if (after != value) {
 		give_up("a register did not read back as written");
@@ -664,10 +674,29 @@ healthy(const char *when)
 			give_up("the flags could not be read");
 			return false;
 		}
+		/*
+		 * Under-voltage is kept in the register from whenever it was until it is read, and the motor's start is enough to set it
+		 * with the battery at 4.2 V: the motor was switched off for the run after two taps (2026-12-07, logs/123416-run.log).
+		 * Awinic's driver notes it and goes on. So it counts only if it is there again 2 ms after it was read away; the others
+		 * (over-current, over-temperature, over-voltage) count at once.
+		 */
+		if ((flags & AW8624_SYSINT_FAULTS) == AW8624_SYSINT_UVLI) {
+			static unsigned dips;
+
+			wait_ms(2);
+			if (!get(AW8624_REG_SYSINT, &flags)) {
+				give_up("the flags could not be read");
+				return false;
+			}
+			if (!(flags & AW8624_SYSINT_UVLI) && dips++ < 5) {
+				say("haptic: %s: a short under-voltage, over by now: it goes on\n", when);
+			}
+		}
 		if (flags & AW8624_SYSINT_FAULTS) {
 			say("haptic: %s: AW8624 reports %#04x:%s%s%s%s\n", when, flags,
 			    flags & 0x40 ? " OVER-VOLTAGE" : "", flags & 0x20 ? " UNDER-VOLTAGE" : "",
 			    flags & 0x04 ? " OVER-CURRENT" : "", flags & 0x02 ? " OVER-TEMPERATURE" : "");
+			faulted = true;
 			give_up("a fault");
 			return false;
 		}
@@ -681,6 +710,7 @@ healthy(const char *when)
 		say("haptic: %s: the chip reports %#04x:%s%s%s%s%s\n", when, flags, flags & 0x80 ? " BOOST SHORT CIRCUIT" : "",
 		    flags & 0x40 ? " BOOST OVER-VOLTAGE" : "", flags & 0x20 ? " UNDER-VOLTAGE" : "", flags & 0x04 ? " OVER-CURRENT" : "",
 		    flags & 0x02 ? " OVER-TEMPERATURE" : "");
+		faulted = true;
 		give_up("a fault");
 		return false;
 	}
@@ -1262,13 +1292,29 @@ serve(void)
 	uint64_t since = 0, rest_until = 0, last_look = 0, tap_onset = 0, followed = 0;
 	uint8_t playing_gain = 0;
 	unsigned follows = 0;                   /* how often the vibration playing now has changed strength */
-	int major = cdevsw_add(-1, &haptic_cdevsw);
+	static int major = -1;                  /* made once: after a restart of the chip Darwin still has it open */
+	static bool made;
 
-	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-haptic") == NULL) {
+	if (!made) {
+		major = cdevsw_add(-1, &haptic_cdevsw);
+	}
+	if (!made && (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "hakios-haptic") == NULL)) {
 		say("haptic: /dev/hakios-haptic cannot be made\n");
 		return;
 	}
+	made = true;
 	say("haptic: THE MOTOR PLAYS WHAT DARWIN PLAYS ON ITS ACTUATOR (/dev/hakios-haptic) from here on, until the run ends\n");
+	{
+		static uint32_t drop;           /* boot-arg haptic_drop=N, a test: given up on after N taps, once, to see it come back */
+		static bool asked;
+
+		if (!asked) {
+			asked = true;
+			PE_parse_boot_argn("haptic_drop", &drop, sizeof(drop));
+		}
+		drop_at = drop;
+		drop = 0;
+	}
 	while (!broken) {
 		uint64_t now = now_us();
 		bool active = heard_us != 0 && now - heard_us < ACTIVE_US;
@@ -1296,6 +1342,10 @@ serve(void)
 				since = now;
 				tap_onset = began;
 				taps++;
+				if (drop_at != 0 && taps >= drop_at) {
+					give_up("haptic_drop: a test");
+					break;
+				}
 				if (taps + loops <= TOLD_EVENTS) {
 					wait_ms(4);
 					say("haptic: tap %u: Darwin's waveform peaks at %u of 32768: Android's waveform 2 at gain %#04x; the "
@@ -1413,6 +1463,25 @@ haptic_thread(__unused void *parameter, __unused wait_result_t result)
 				(void)aw8624_play_effect();
 			} else if (level == 5 && !broken && loaded) {
 				serve();
+				/*
+				 * Given up on for a transfer that went wrong (the gauge is on the same two wires): the chip, in reset since, is
+				 * started and set up again after a second. Not after a fault it reported, and not for ever.
+				 */
+				for (unsigned again = 1; broken && !faulted && !leaving && again <= 100; again++) {
+					wait_ms(again < 10 ? 1000 : 10000);
+					if (leaving) {
+						break;
+					}
+					broken = false;
+					reset_pin(true);
+					wait_ms(10);
+					say("haptic: the chip is started again (%u)\n", again);
+					if (aw8624_chip_answers() && aw8624_configure()) {
+						serve();
+					} else if (!broken) {
+						give_up("it does not come back");
+					}
+				}
 			}
 		}
 		say("haptic: done\n");
