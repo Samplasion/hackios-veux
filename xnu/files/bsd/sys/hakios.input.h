@@ -54,6 +54,9 @@ int hakios_battery_temperature(void);  /* the battery's temperature in C, -273 w
 /* one transfer at a time through the PMIC arbiter for this system (drivers/input/hakios.buttons.c) */
 void hakios_spmi_lock(void);
 void hakios_spmi_unlock(void);
+/* shared bit-banged I2C bus 0 (GPIO 0/1 on veux: fuel gauge + AW8624 haptics) */
+void hakios_i2c0_lock(void);
+void hakios_i2c0_unlock(void);
 /*
  * How the battery is, as the audio DSP's battery manager says (drivers/audio/hakios.adsp.c, with adsp=1):
  * handed to drivers/power/hakios.battery.c, which keeps it for the sysctls kern.hakios.battery_* and

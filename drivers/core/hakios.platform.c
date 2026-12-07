@@ -44,6 +44,25 @@ hakios_spmi_unlock(void)
 }
 
 /*
+ * Shared bit-banged I2C bus 0 (qupv3_se0_i2c: GPIO 0 SDA, GPIO 1 SCL on veux/SM6375), shared by the
+ * TI BQ27Z561 fuel gauge (hakios.battery.c) and the Awinic AW8624 haptic driver (hakios.haptic.c).
+ * A mutex: transactions are bit-banged from kernel threads and may take a few milliseconds.
+ */
+static LCK_MTX_DECLARE(i2c0_lock, &hakios_platform_lock_group);
+
+void
+hakios_i2c0_lock(void)
+{
+	lck_mtx_lock(&i2c0_lock);
+}
+
+void
+hakios_i2c0_unlock(void)
+{
+	lck_mtx_unlock(&i2c0_lock);
+}
+
+/*
  * What the DSPs' starts use while another may be at work beside them: the mailbox to the always-on processor, one
  * message at a time, and the allocation of items in the shared memory (whose hardware lock both take under the same
  * number, so it does not keep the two apart); RPMh's sequencer (TCS 0 of the RSC); a free match register and context

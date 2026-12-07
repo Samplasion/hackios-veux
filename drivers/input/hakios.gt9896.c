@@ -41,9 +41,11 @@
  *                  raw and scaled.
  */
 #include <kern/clock.h>
+#include <kern/sched_prim.h>
 #include <kern/thread.h>
 #include <libkern/libkern.h>
 #include <mach/mach_types.h>
+#include <os/atomic_private.h>
 #include <pexpert/pexpert.h>
 #include <sys/hakios.input.h>
 #include <sys/systm.h>
@@ -51,6 +53,9 @@
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern void loader_log_putc(char c);
 extern kern_return_t thread_terminate(thread_t thread);
+extern kern_return_t gic_v3_spi_attach(uint32_t intid, bool edge, void (*handler)(void *context, uint32_t intid), void *context);
+extern void gic_v3_spi_mask(uint32_t intid);
+extern void gic_v3_spi_detach(uint32_t intid);
 
 static int say(const char *format, ...) __printflike(1, 2);
 
@@ -109,8 +114,17 @@ wait_ms(uint32_t ms)
 #define TLMM_SIZE               0x100000UL
 #define GPIO_CFG(n)             (tlmm + 0x1000UL * (n))         /* [1:0] pull, [5:2] function, [8:6] drive, [9] output */
 #define GPIO_IO(n)              (tlmm + 0x1000UL * (n) + 4)     /* bit 0 in, bit 1 out */
+#define GPIO_INTR_CFG(n)        (tlmm + 0x1000UL * (n) + 8)     /* [0] en, [1] pol, [3:2] dect, [4] raw, [7:5] target */
+#define GPIO_INTR_STATUS(n)     (tlmm + 0x1000UL * (n) + 12)    /* bit 0 status (write 0 to clear) */
 #define CFG_PULL_UP             3
 #define CFG_OUTPUT              (1u << 9)
+#define INTR_CFG_ENABLE         (1u << 0)
+#define INTR_CFG_RAW_STATUS_EN  (1u << 4)
+#define INTR_CFG_TARGET_KPSS    (3u << 5)                       /* SM6375 / blair: APPS/KPSS target */
+#define INTR_CFG_LEVEL_LOW_MASKED   (INTR_CFG_RAW_STATUS_EN | INTR_CFG_TARGET_KPSS)
+#define INTR_CFG_LEVEL_LOW_ENABLED  (INTR_CFG_ENABLE | INTR_CFG_LEVEL_LOW_MASKED)
+
+#define TLMM_SUMMARY_INTID      (32u + 227u)                    /* SM6375 / blair: GIC_SPI 227 (level-high) */
 
 #define PIN_SDA                 19
 #define PIN_SCL                 20
@@ -309,10 +323,19 @@ regs_write(uint16_t reg, const uint8_t *values, unsigned count)
 #define GT_REG_ID               0x4022
 #define GT_REG_EVENT            0x4180
 #define GT_REG_POINTS           0x4188
+#define GT_HEAD_LEN             8
+#define GT_POINT_LEN            8
 #define GT_MAX_CONTACTS         10
+#define GT_PRE_CONTACTS         2       /* header + up to 2 contacts + checksum in one I2C read (26 bytes) */
+#define GT_PRE_LEN              (GT_HEAD_LEN + GT_PRE_CONTACTS * GT_POINT_LEN + 2)
+#define GT_MAX_REPORT_LEN       (GT_HEAD_LEN + GT_MAX_CONTACTS * GT_POINT_LEN + 2)
 
 static uint32_t poll_us = 8000;
 static uint32_t max_x = 8640, max_y = 19200;
+static uint32_t irq_enable = 1;
+static uint32_t irq_intid = TLMM_SUMMARY_INTID;
+static uint32_t irq_pending, irq_fallback, irq_spurious;
+static uint64_t irq_count;
 
 static struct {
 	bool down, seen;
@@ -420,13 +443,21 @@ request(const uint8_t *head)
 	return 0;
 }
 
+/*
+ * Read header + contacts in a single coalesced I2C transaction starting at GT_REG_EVENT (0x4180),
+ * as Linux's goodix_berlin driver does. Splitting 0x4180 and 0x4188 into two separate I2C reads
+ * doubled bus overhead and caused GT9896 to intermittently return 0x5d (or NACK) on byte 0 of the
+ * 0x4188 read while a finger was held still.
+ */
 static int
 one_report(void)
 {
-	uint8_t head[8], points[GT_MAX_CONTACTS * 8 + 2];
+	uint8_t buf[GT_MAX_REPORT_LEN];
+	const uint8_t *head = buf;
+	const uint8_t *points = buf + GT_HEAD_LEN;
 	unsigned n;
 
-	if (!regs_read(GT_REG_EVENT, head, sizeof(head))) {
+	if (!regs_read(GT_REG_EVENT, buf, GT_PRE_LEN)) {
 		return -1;
 	}
 	if (!(head[0] & 0x80)) {
@@ -435,7 +466,7 @@ one_report(void)
 		}
 		return 0;
 	}
-	if (!sum_good(head, sizeof(head))) {
+	if (!sum_good(head, GT_HEAD_LEN)) {
 		say("gt9896: header %02x %02x %02x %02x %02x %02x %02x %02x: bad sum\n", head[0], head[1], head[2], head[3],
 		    head[4], head[5], head[6], head[7]);
 		return -1;
@@ -447,24 +478,48 @@ one_report(void)
 		return -1;
 	}
 	if (n != 0) {
-		/*
-		 * The contacts' read can fail while the header's just before it worked: with a finger held still the chip
-		 * does not always answer it at once (2026-12-06, veux: the read failed, the buffer stayed zeros, header good;
-		 * dropped, the finger looked frozen to iOS). Tried again, a millisecond apart, before the report is dropped.
-		 */
-		bool got = false;
+		unsigned pts_len = n * GT_POINT_LEN + 2;
+		bool got = (n <= GT_PRE_CONTACTS) && sum_good(points, pts_len);
 
+		/*
+		 * Either more than GT_PRE_CONTACTS fingers are down (need a longer single read from 0x4180),
+		 * or the contact checksum failed mid-update: retry as a full coalesced read from 0x4180.
+		 */
 		for (unsigned tries = 0; tries < 4 && !got; tries++) {
-			if (tries != 0) {
+			if (tries != 0 || n <= GT_PRE_CONTACTS) {
 				wait_ms(1);
 			}
-			got = regs_read(GT_REG_POINTS, points, n * 8 + 2) && sum_good(points, n * 8 + 2);
+			if (!regs_read(GT_REG_EVENT, buf, GT_HEAD_LEN + pts_len)) {
+				continue;
+			}
+			if (!(head[0] & 0x80) || !sum_good(head, GT_HEAD_LEN)) {
+				continue;
+			}
+			unsigned rn = head[2] & 15;
+			if (rn == 0) {
+				n = 0;
+				got = true;
+				break;
+			}
+			if (rn > GT_MAX_CONTACTS) {
+				continue;
+			}
+			if (rn != n) {
+				n = rn;
+				pts_len = n * GT_POINT_LEN + 2;
+				if (!regs_read(GT_REG_EVENT, buf, GT_HEAD_LEN + pts_len)) {
+					continue;
+				}
+				if (!(head[0] & 0x80) || !sum_good(head, GT_HEAD_LEN) || (head[2] & 15) != n) {
+					continue;
+				}
+			}
+			got = sum_good(points, pts_len);
 		}
 		if (!got) {
 			static unsigned dumped;
 
 			say("gt9896: the %u contacts: unreadable or bad sum\n", n);
-			/* (2026-12-06: a finger held still on veux gets these again and again; what the chip sent, to see why) */
 			if (dumped++ < 12) {
 				say("gt9896:   header %02x %02x %02x %02x %02x %02x %02x %02x; points %02x %02x %02x %02x %02x %02x %02x %02x"
 				    " sum %02x %02x\n", head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7], points[0],
@@ -494,14 +549,45 @@ one_report(void)
 	return 1;
 }
 
+/*
+ * TLMM summary interrupt handler (GIC_SPI 227 -> INTID 259, level-high).
+ * Masks GPIO 22 in TLMM and clears its status before EOI so the level-triggered summary line
+ * drops immediately, then wakes the worker thread. If an unrelated GPIO left enabled by the
+ * bootloader holds the shared summary line high, masks the GIC SPI after 8 spurious hits and
+ * signals the worker to fall back cleanly to polling.
+ */
+static void
+gt9896_irq(__unused void *context, uint32_t intid)
+{
+	if (rd(GPIO_INTR_STATUS(PIN_INT)) & 1u) {
+		wr(GPIO_INTR_CFG(PIN_INT), INTR_CFG_LEVEL_LOW_MASKED);
+		wr(GPIO_INTR_STATUS(PIN_INT), 0);
+		os_atomic_store(&irq_spurious, 0, relaxed);
+		os_atomic_inc(&irq_count, relaxed);
+		os_atomic_store(&irq_pending, 1, release);
+		thread_wakeup((event_t)&irq_pending);
+		return;
+	}
+	if (os_atomic_inc(&irq_spurious, relaxed) >= 8) {
+		wr(GPIO_INTR_CFG(PIN_INT), INTR_CFG_LEVEL_LOW_MASKED);
+		wr(GPIO_INTR_STATUS(PIN_INT), 0);
+		gic_v3_spi_mask(intid);
+		os_atomic_store(&irq_fallback, 1, release);
+		thread_wakeup((event_t)&irq_pending);
+	}
+}
+
 static void
 reports(void)
 {
 	unsigned bad = 0, good = 0;
+	bool irq_active = false;
 
 	PE_parse_boot_argn("touch_poll_us", &poll_us, sizeof(poll_us));
 	PE_parse_boot_argn("touch_max_x", &max_x, sizeof(max_x));
 	PE_parse_boot_argn("touch_max_y", &max_y, sizeof(max_y));
+	PE_parse_boot_argn("touch_irq", &irq_enable, sizeof(irq_enable));
+	PE_parse_boot_argn("touch_irq_intid", &irq_intid, sizeof(irq_intid));
 	if (max_x == 0 || max_y == 0) {
 		max_x = 8640;
 		max_y = 19200;
@@ -509,13 +595,29 @@ reports(void)
 	if (poll_us < 1000) {
 		poll_us = 1000;
 	}
-	say("gt9896: level %u: reports, the interrupt line looked at every %u us%s\n", level, poll_us,
-	    level >= 3 ? ", posted to /dev/hakios-touch" : "");
+	if (irq_enable != 0) {
+		wr(GPIO_INTR_CFG(PIN_INT), INTR_CFG_LEVEL_LOW_MASKED);
+		wr(GPIO_INTR_STATUS(PIN_INT), 0);
+		if (gic_v3_spi_attach(irq_intid, false, gt9896_irq, NULL) == KERN_SUCCESS) {
+			irq_active = true;
+		} else {
+			say("gt9896: failed to attach TLMM IRQ intid %u; falling back to polling\n", irq_intid);
+		}
+	}
+	say("gt9896: level %u: reports, %s (fallback %u us)%s\n", level,
+	    irq_active ? "interrupt-driven on gpio22 (coalesced I2C)" : "polled (coalesced I2C)",
+	    poll_us, level >= 3 ? ", posted to /dev/hakios-touch" : "");
 	for (;;) {
-		if (!level_of(PIN_INT)) {
-			int r = one_report();
+		int last_r = 1;
 
-			if (r < 0) {
+		if (irq_active && os_atomic_load(&irq_fallback, acquire)) {
+			gic_v3_spi_detach(irq_intid);
+			irq_active = false;
+			say("gt9896: unexpected TLMM summary IRQ (not gpio22); fell back to polling every %u us\n", poll_us);
+		}
+		while (!level_of(PIN_INT)) {
+			last_r = one_report();
+			if (last_r < 0) {
 				/*
 				 * 50 bad reports in a row: the chip reset and the reading goes on. It used to give up here for the
 				 * rest of the boot -- touch dead until a restart (2026-12-06, a long press on the lock screen).
@@ -529,12 +631,44 @@ reports(void)
 					look("after 50 bad reports");
 					bad = 0;
 				}
-			} else if (r > 0) {
+				break;
+			} else if (last_r > 0) {
 				bad = 0;
 				good++;
+			} else {
+				/* PIN_INT stayed low with no ready report: back off instead of spinning */
+				break;
 			}
 		}
-		delay_for_interval(poll_us, NSEC_PER_USEC);
+		if (last_r < 0) {
+			wait_ms(1);
+			continue;
+		}
+		if (last_r == 0) {
+			delay_for_interval(poll_us, NSEC_PER_USEC);
+			continue;
+		}
+		if (irq_active) {
+			/*
+			 * Until the first real hardware IRQ arrives, keep the watchdog timeout at poll_us (8 ms)
+			 * so touch still works even if TLMM summary routing is inactive; once proven, stretch to
+			 * 100 ms so the CPU stays idle between touches.
+			 */
+			uint32_t wait_us = os_atomic_load(&irq_count, relaxed) > 0 ? 100000u : poll_us;
+
+			assert_wait_timeout((event_t)&irq_pending, THREAD_UNINT, wait_us, NSEC_PER_USEC);
+			os_atomic_store(&irq_pending, 0, release);
+			wr(GPIO_INTR_STATUS(PIN_INT), 0);
+			wr(GPIO_INTR_CFG(PIN_INT), INTR_CFG_LEVEL_LOW_ENABLED);
+			if (!level_of(PIN_INT) || os_atomic_load(&irq_pending, acquire) || os_atomic_load(&irq_fallback, acquire)) {
+				clear_wait(current_thread(), THREAD_AWAKENED);
+			} else {
+				thread_block(THREAD_CONTINUE_NULL);
+			}
+			wr(GPIO_INTR_CFG(PIN_INT), INTR_CFG_LEVEL_LOW_MASKED);
+		} else {
+			delay_for_interval(poll_us, NSEC_PER_USEC);
+		}
 	}
 }
 

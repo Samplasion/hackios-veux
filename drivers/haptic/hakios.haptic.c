@@ -65,6 +65,8 @@ extern kern_return_t thread_terminate(thread_t thread);
 extern void loader_log_putc(char c);
 extern void hakios_spmi_lock(void);
 extern void hakios_spmi_unlock(void);
+extern void hakios_i2c0_lock(void);
+extern void hakios_i2c0_unlock(void);
 
 #define ARB_CORE_PHYS           0x01c40000UL
 #define ARB_CORE_SIZE           0x1100UL
@@ -86,6 +88,7 @@ extern void hakios_spmi_unlock(void);
 
 static vm_offset_t tlmm;
 static uint32_t level;
+static bool is_aw8624;
 static bool broken, released, leaving;
 
 /* every line to the loader's log as well (and to the console when that may be written) */
@@ -224,13 +227,21 @@ wait_ms(uint32_t ms)
 #define PIN_RESET               89
 #define PIN_INT                 88
 
+/* veux (SM6375): Awinic AW8624 on qupv3_se0_i2c (shared with bq27z561@0x55 in hakios.battery.c) */
+#define AW8624_PIN_SDA          0
+#define AW8624_PIN_SCL          1
+#define AW8624_PIN_RESET        2
+#define AW8624_PIN_INT          3
+
+static unsigned pin_sda = PIN_SDA, pin_scl = PIN_SCL, pin_reset = PIN_RESET, pin_int = PIN_INT;
+
 static void
 show_pins(void)
 {
-	static const struct {
+	const struct {
 		unsigned pin;
 		const char *what;
-	} pins[] = { { PIN_SDA, "I2C data" }, { PIN_SCL, "I2C clock" }, { PIN_RESET, "reset" }, { PIN_INT, "interrupt" } };
+	} pins[] = { { pin_sda, "I2C data" }, { pin_scl, "I2C clock" }, { pin_reset, "reset" }, { pin_int, "interrupt" } };
 
 	for (unsigned i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
 		uint32_t cfg = rd(GPIO_CFG(pins[i].pin)), io = rd(GPIO_IO(pins[i].pin));
@@ -245,15 +256,15 @@ static bool level_of(unsigned pin);
 static uint32_t
 reset_egpio_bit(void)
 {
-	return (rd(GPIO_CFG(PIN_RESET)) & 0x800u) ? 0x1000u : 0u;
+	return (rd(GPIO_CFG(pin_reset)) & 0x800u) ? 0x1000u : 0u;
 }
 
 static void
 reset_pin(bool high)
 {
-	wr(GPIO_IO(PIN_RESET), high ? 2 : 0);
+	wr(GPIO_IO(pin_reset), high ? 2 : 0);
 	/* Explicitly clear func bits [5:2] = 0, set drive 16mA (7<<6) and pull-up (3); set EGPIO_ENABLE (0x1000) if EGPIO_PRESENT (0x800) */
-	wr(GPIO_CFG(PIN_RESET), CFG_OUTPUT | CFG_PULL_UP | (7u << 6) | reset_egpio_bit());
+	wr(GPIO_CFG(pin_reset), CFG_OUTPUT | CFG_PULL_UP | (7u << 6) | reset_egpio_bit());
 	released = high;
 }
 
@@ -266,25 +277,25 @@ reset_pin(bool high)
 static void
 release_and_look(unsigned attempt)
 {
-	uint32_t before = rd(GPIO_CFG(PIN_RESET)), before_io = rd(GPIO_IO(PIN_RESET));
+	uint32_t before = rd(GPIO_CFG(pin_reset)), before_io = rd(GPIO_IO(pin_reset));
 	unsigned pull_up, driven;
 	uint32_t pull_up_cfg, driven_cfg, driven_io;
 
 	uint32_t egpio = reset_egpio_bit();
 
-	wr(GPIO_IO(PIN_RESET), 0);
-	wr(GPIO_CFG(PIN_RESET), CFG_PULL_UP | egpio);
+	wr(GPIO_IO(pin_reset), 0);
+	wr(GPIO_CFG(pin_reset), CFG_PULL_UP | egpio);
 	spin_us(200);
-	pull_up_cfg = rd(GPIO_CFG(PIN_RESET));
-	pull_up = level_of(PIN_RESET);
-	wr(GPIO_IO(PIN_RESET), 2);
-	wr(GPIO_CFG(PIN_RESET), CFG_OUTPUT | CFG_PULL_UP | (7u << 6) | egpio);
+	pull_up_cfg = rd(GPIO_CFG(pin_reset));
+	pull_up = level_of(pin_reset);
+	wr(GPIO_IO(pin_reset), 2);
+	wr(GPIO_CFG(pin_reset), CFG_OUTPUT | CFG_PULL_UP | (7u << 6) | egpio);
 	spin_us(200);
-	driven_cfg = rd(GPIO_CFG(PIN_RESET));
-	driven_io = rd(GPIO_IO(PIN_RESET));
-	driven = level_of(PIN_RESET);
+	driven_cfg = rd(GPIO_CFG(pin_reset));
+	driven_io = rd(GPIO_IO(pin_reset));
+	driven = level_of(pin_reset);
 	say("haptic: reset %u: gpio%u was cfg %#x io %#x; pull-up cfg %#x reads %u; driven cfg %#x io %#x reads %u\n",
-	    attempt, PIN_RESET, before, before_io, pull_up_cfg, pull_up, driven_cfg, driven_io, driven);
+	    attempt, pin_reset, before, before_io, pull_up_cfg, pull_up, driven_cfg, driven_io, driven);
 }
 
 /* Whether this pad reads back the line while it drives it (then the reset pin's readback means something):
@@ -393,10 +404,15 @@ i2c_read(bool more)
 }
 
 static uint32_t taken_cfg[2], taken_io[2];
+static bool i2c0_locked;
 
 static bool
 bus_take(void)
 {
+	if (!leaving && bus_sda == AW8624_PIN_SDA && bus_scl == AW8624_PIN_SCL) {
+		hakios_i2c0_lock();
+		i2c0_locked = true;
+	}
 	taken_cfg[0] = rd(GPIO_CFG(bus_sda));
 	taken_cfg[1] = rd(GPIO_CFG(bus_scl));
 	taken_io[0] = rd(GPIO_IO(bus_sda));
@@ -404,13 +420,41 @@ bus_take(void)
 	line(bus_sda, true);
 	line(bus_scl, true);
 	half_bit();
+	if (is_aw8624 && (!level_of(bus_sda) || !level_of(bus_scl))) {
+		/*
+		 * GPIO 0/1 is shared with TI bq27z561@0x55 (which may clock-stretch or hold SDA briefly)
+		 * and starts in QUPv3 function 2. Wait briefly, then run 9-clock I2C bus recovery if needed.
+		 */
+		for (unsigned w = 0; w < 50 && (!level_of(bus_sda) || !level_of(bus_scl)); w++) {
+			spin_us(10);
+		}
+		if (!level_of(bus_sda) || !level_of(bus_scl)) {
+			line(bus_sda, true);
+			for (unsigned c = 0; c < 9; c++) {
+				line(bus_scl, false);
+				half_bit();
+				line(bus_scl, true);
+				half_bit();
+			}
+			i2c_stop();
+			spin_us(100);
+		}
+	}
 	if (!level_of(bus_sda) || !level_of(bus_scl)) {
-		wr(GPIO_IO(bus_sda), taken_io[0] & 2);
-		wr(GPIO_IO(bus_scl), taken_io[1] & 2);
-		wr(GPIO_CFG(bus_sda), taken_cfg[0]);
-		wr(GPIO_CFG(bus_scl), taken_cfg[1]);
+		unsigned sda_lvl = level_of(bus_sda), scl_lvl = level_of(bus_scl);
+
+		if (!is_aw8624) {
+			wr(GPIO_IO(bus_sda), taken_io[0] & 2);
+			wr(GPIO_IO(bus_scl), taken_io[1] & 2);
+			wr(GPIO_CFG(bus_sda), taken_cfg[0]);
+			wr(GPIO_CFG(bus_scl), taken_cfg[1]);
+		}
+		if (i2c0_locked) {
+			i2c0_locked = false;
+			hakios_i2c0_unlock();
+		}
 		say("haptic: the I2C bus is not at rest (gpio%u reads %u, gpio%u reads %u): not touched\n", bus_sda,
-		    level_of(bus_sda), bus_scl, level_of(bus_scl));
+		    sda_lvl, bus_scl, scl_lvl);
 		return false;
 	}
 	return true;
@@ -419,10 +463,21 @@ bus_take(void)
 static void
 bus_give_back(void)
 {
-	wr(GPIO_IO(bus_sda), taken_io[0] & 2);
-	wr(GPIO_IO(bus_scl), taken_io[1] & 2);
-	wr(GPIO_CFG(bus_sda), taken_cfg[0]);
-	wr(GPIO_CFG(bus_scl), taken_cfg[1]);
+	if (is_aw8624) {
+		/* Keep GPIO 0/1 in released GPIO pull-up state (do not switch back to QUPv3 func 2). */
+		line(bus_sda, true);
+		line(bus_scl, true);
+		spin_us(100);
+	} else {
+		wr(GPIO_IO(bus_sda), taken_io[0] & 2);
+		wr(GPIO_IO(bus_scl), taken_io[1] & 2);
+		wr(GPIO_CFG(bus_sda), taken_cfg[0]);
+		wr(GPIO_CFG(bus_scl), taken_cfg[1]);
+	}
+	if (i2c0_locked) {
+		i2c0_locked = false;
+		hakios_i2c0_unlock();
+	}
 }
 
 #define AW_ADDRESS              0x5a
@@ -494,6 +549,28 @@ regs_write(uint8_t reg, const uint8_t *values, unsigned count)
 #define AW_CHIPIDL              0x58
 #define AW_CHIPID               0x9270
 
+/* Awinic AW8624 register map (verified from awinic-driver/aw8624/aw8624_reg.h) */
+#define AW8624_REG_ID           0x00            /* chip ID: 0x24 */
+#define AW8624_CHIPID           0x24
+#define AW8624_REG_SYSST        0x01
+#define AW8624_REG_SYSINT       0x02            /* read: cleared */
+#define AW8624_REG_SYSINTM      0x03
+#define AW8624_REG_SYSCTRL      0x04            /* [0] 1=standby 0=active, [3:2] 0=RAM 1=RTP 2=CONT, [5] RAMINIT */
+#define AW8624_REG_GO           0x05            /* [0] 1=go 0=stop */
+#define AW8624_REG_DATCTRL      0x2b            /* [6] FC, [5] LPF_ENABLE */
+#define AW8624_REG_DATDBG       0x3b            /* gain (RAM/RTP) */
+#define AW8624_REG_GLB_STATE    0x47            /* [3:0] 0=standby */
+#define AW8624_REG_CONT_CTRL    0x48            /* [7] ZC_DETEC, [4] 0=BY_GO, [3] 0=OPEN 1=CLOSE, [0] AUTO_BRK */
+#define AW8624_REG_F_PRE_H      0x49            /* 1000000000 / (f0_pre * 260) */
+#define AW8624_REG_F_PRE_L      0x4a
+#define AW8624_REG_TIME_NZC     0x7a
+#define AW8624_REG_DRV_LVL      0x7b            /* CONT drive level (veux DTB: 0x6a) */
+#define AW8624_REG_DRV_LVL_OV   0x7c            /* CONT overdrive level */
+
+#define AW8624_SYSINT_FAULTS    0x66            /* OVI (0x40), UVLI (0x20), OCDI (0x04), OTI (0x02) */
+#define AW8624_VEUX_F0_PRE_REG  0x0754          /* 1000000000 / (2050 * 260) = 1876 for veux 205.0 Hz LRA */
+#define AW8624_VEUX_DRV_LVL     0x6a            /* veux DTB vib_cont_drv_lev */
+
 #define SYSINT_FAULTS           0xe6            /* boost short circuit and over-voltage, under-voltage, over-current, over-temperature */
 #define HAPTIC_MAX_MS           1000
 
@@ -501,7 +578,7 @@ static void
 give_up(const char *why)
 {
 	broken = true;
-	say("haptic: %s: THE CHIP IS PUT INTO RESET (gpio%u low) and nothing more is done\n", why, PIN_RESET);
+	say("haptic: %s: THE CHIP IS PUT INTO RESET (gpio%u low) and nothing more is done\n", why, pin_reset);
 	if (tlmm != 0) {
 		reset_pin(false);
 	}
@@ -549,6 +626,20 @@ healthy(const char *when)
 {
 	uint8_t flags = 0;
 
+	if (is_aw8624) {
+		if (!get(AW8624_REG_SYSINT, &flags)) {
+			give_up("the flags could not be read");
+			return false;
+		}
+		if (flags & AW8624_SYSINT_FAULTS) {
+			say("haptic: %s: AW8624 reports %#04x:%s%s%s%s\n", when, flags,
+			    flags & 0x40 ? " OVER-VOLTAGE" : "", flags & 0x20 ? " UNDER-VOLTAGE" : "",
+			    flags & 0x04 ? " OVER-CURRENT" : "", flags & 0x02 ? " OVER-TEMPERATURE" : "");
+			give_up("a fault");
+			return false;
+		}
+		return true;
+	}
 	if (!get(AW_SYSINT, &flags)) {
 		give_up("the flags could not be read");
 		return false;
@@ -706,15 +797,17 @@ configure(void)
 
 static uint32_t states_seen;           /* the GLBRD5 states seen by the last wait, a bit each */
 
-/* until the chip says it is in standby (GLBRD5 state 0), at most `ms' */
+/* until the chip says it is in standby (GLBRD5 / GLB_STATE state 0), at most `ms' */
 static bool
 wait_standby(unsigned ms)
 {
+	uint8_t reg = is_aw8624 ? AW8624_REG_GLB_STATE : AW_GLBRD5;
+
 	states_seen = 0;
 	for (unsigned waited = 0; waited <= ms; waited += 2) {
 		uint8_t state = 0xff;
 
-		if (!get(AW_GLBRD5, &state)) {
+		if (!get(reg, &state)) {
 			return false;
 		}
 		states_seen |= 1u << (state & 0x0f);
@@ -724,6 +817,120 @@ wait_standby(unsigned ms)
 		wait_ms(2);
 	}
 	return false;
+}
+
+/* ---- Awinic AW8624 (veux / SM6375) ------------------------------------------------------------------ */
+
+static bool
+aw8624_chip_answers(void)
+{
+	uint8_t id = 0;
+
+	if (!regs_read(AW8624_REG_ID, &id, 1)) {
+		return false;
+	}
+	say("haptic: the chip at %#x is %#04x%s\n", AW_ADDRESS, id,
+	    id == AW8624_CHIPID ? ", an AW8624" : ": NOT THE AW8624 EXPECTED");
+	return id == AW8624_CHIPID;
+}
+
+static void
+aw8624_show_registers(void)
+{
+	static const uint8_t regs[] = {
+		AW8624_REG_ID, AW8624_REG_SYSST, AW8624_REG_SYSINT, AW8624_REG_SYSINTM,
+		AW8624_REG_SYSCTRL, AW8624_REG_GO, AW8624_REG_DATCTRL, AW8624_REG_GLB_STATE,
+		AW8624_REG_CONT_CTRL, AW8624_REG_F_PRE_H, AW8624_REG_F_PRE_L,
+		AW8624_REG_DRV_LVL, AW8624_REG_DRV_LVL_OV,
+	};
+	char line[200];
+	size_t at = 0;
+
+	for (unsigned i = 0; i < sizeof(regs); i++) {
+		uint8_t v = 0;
+		bool ok = regs_read(regs[i], &v, 1);
+
+		at += (size_t)snprintf(line + at, sizeof(line) - at, ok ? " %02x=%02x" : " %02x=?", regs[i], v);
+	}
+	say("haptic: AW8624 registers:%s\n", line);
+}
+
+static bool
+aw8624_configure(void)
+{
+	say("haptic: AW8624 CONT configuration (f0_pre=205.0 Hz -> %#06x, drv_lvl=%#04x)\n",
+	    AW8624_VEUX_F0_PRE_REG, AW8624_VEUX_DRV_LVL);
+	/* Standby, CONT mode selected (bit 3:2 = 2, bit 0 = 1 standby) */
+	if (!put(AW8624_REG_SYSCTRL, 0x09) ||
+	    !put(AW8624_REG_SYSINTM, 0x7f) ||
+	    !put(AW8624_REG_F_PRE_H, (uint8_t)(AW8624_VEUX_F0_PRE_REG >> 8)) ||
+	    !put(AW8624_REG_F_PRE_L, (uint8_t)(AW8624_VEUX_F0_PRE_REG & 0xff)) ||
+	    !put(AW8624_REG_DATCTRL, 0x20) ||       /* LPF enable */
+	    !put(AW8624_REG_CONT_CTRL, 0x81) ||     /* ZC_DETEC_EN | WAIT_1PERIOD | BY_GO | OPEN_PLAYBACK | AUTO_BRK_EN */
+	    !put(AW8624_REG_TIME_NZC, 0x1f) ||
+	    !put(AW8624_REG_DRV_LVL, AW8624_VEUX_DRV_LVL) ||
+	    !put(AW8624_REG_DRV_LVL_OV, AW8624_VEUX_DRV_LVL)) {
+		return false;
+	}
+	return healthy("after AW8624 configuration");
+}
+
+static bool
+aw8624_cont_start(uint8_t drv_lvl)
+{
+	uint8_t go = 0x01;
+
+	if (drv_lvl == 0) {
+		drv_lvl = 1;
+	}
+	if (drv_lvl > AW8624_VEUX_DRV_LVL) {
+		drv_lvl = AW8624_VEUX_DRV_LVL;
+	}
+	if (!put(AW8624_REG_DRV_LVL, drv_lvl) ||
+	    !put(AW8624_REG_DRV_LVL_OV, drv_lvl) ||
+	    !put(AW8624_REG_SYSCTRL, 0x08)) {       /* CONT mode + ACTIVE */
+		return false;
+	}
+	if (!regs_write(AW8624_REG_GO, &go, 1)) {
+		give_up("the start was not acknowledged");
+		return false;
+	}
+	return true;
+}
+
+static bool
+aw8624_cont_stop(void)
+{
+	uint8_t stop = 0x00;
+
+	if (!regs_write(AW8624_REG_GO, &stop, 1) || !wait_standby(50) || !put(AW8624_REG_SYSCTRL, 0x09)) {
+		give_up("it does not stop");
+		return false;
+	}
+	return true;
+}
+
+static bool
+aw8624_play_effect(void)
+{
+	say("haptic: AW8624 short click (25 ms) + medium buzz (150 ms) at drv_lvl=%#04x\n", AW8624_VEUX_DRV_LVL);
+	if (!aw8624_cont_start(AW8624_VEUX_DRV_LVL)) {
+		return false;
+	}
+	wait_ms(25);
+	if (!aw8624_cont_stop()) {
+		return false;
+	}
+	wait_ms(150);
+	if (!aw8624_cont_start(AW8624_VEUX_DRV_LVL)) {
+		return false;
+	}
+	wait_ms(150);
+	if (!aw8624_cont_stop()) {
+		return false;
+	}
+	say("haptic: AW8624 test playback done (states=%#x)\n", states_seen);
+	return healthy("after playing");
 }
 
 /*
@@ -952,6 +1159,17 @@ start_waveform(unsigned waveform, bool forever, uint8_t gain)
 {
 	uint8_t go = 0x01;
 
+	if (is_aw8624) {
+		if (!aw8624_cont_start(gain)) {
+			return false;
+		}
+		if (!forever) {
+			/* Short crisp LRA tap pulse in CONT mode */
+			wait_ms(18);
+			return aw8624_cont_stop();
+		}
+		return true;
+	}
 	if (!put(AW_PLAYCFG3, 0x04) || !put(AW_WAVCFG1, (uint8_t)waveform) || !put(AW_WAVCFG2, 0x00) ||
 	    !put(AW_WAVCFG9, forever ? 0xf0 : 0x00) || !put(AW_PLAYCFG2, gain)) {
 		return false;
@@ -968,6 +1186,9 @@ stop_waveform(void)
 {
 	uint8_t stop = 0x02;
 
+	if (is_aw8624) {
+		return aw8624_cont_stop();
+	}
 	if (!regs_write(AW_PLAYCFG4, &stop, 1) || !wait_standby(50)) {
 		give_up("it does not stop");
 		return false;
@@ -975,13 +1196,13 @@ stop_waveform(void)
 	return true;
 }
 
-/* the chip's state (GLBRD5: 0 standby, 7 and 11 seen while a waveform plays), 0xff if it cannot be read */
+/* the chip's state (GLBRD5 / GLB_STATE: 0 standby, non-zero while playing), 0xff if it cannot be read */
 static unsigned
 chip_state(void)
 {
 	uint8_t state = 0xff;
 
-	return get(AW_GLBRD5, &state) ? state & 0x0f : 0xff;
+	return get(is_aw8624 ? AW8624_REG_GLB_STATE : AW_GLBRD5, &state) ? state & 0x0f : 0xff;
 }
 
 /*
@@ -989,13 +1210,14 @@ chip_state(void)
  * scale for most feedbacks (a tap's peak anywhere from 1000 to 33000 of 32768, a vibration's
  * about 17000), and followed in proportion (gain = Android's * peak / full scale) most of them came
  * out at a tenth of Android's gain or less: not felt at all. Android plays its own clicks and
- * vibrations at its gain, 0x80. So: Android's gain from a third of full scale up, and below that
- * down to five eighths of it for the softest -- never above Android's.
+ * vibrations at its gain, 0x80 (AW86927) or 0x6a (AW8624 on veux). So: Android's gain from a third
+ * of full scale up, and below that down to five eighths of it for the softest -- never above Android's.
  */
 static uint8_t
 gain_for(uint32_t peak)
 {
-	uint32_t top = android_regs[AW_PLAYCFG2], low = top * 5 / 8, third = 32767 / 3;
+	uint32_t top = is_aw8624 ? AW8624_VEUX_DRV_LVL : android_regs[AW_PLAYCFG2];
+	uint32_t low = top * 5 / 8, third = 32767 / 3;
 
 	return (uint8_t)(peak >= third ? top : low + (top - low) * peak / third);
 }
@@ -1076,7 +1298,7 @@ serve(void)
 				followed = now;
 				heard_peak = 0;
 				if (peak != 0 && (gain > playing_gain + 8 || gain + 8 < playing_gain)) {
-					if (!put(AW_PLAYCFG2, gain)) {
+					if (!put(is_aw8624 ? AW8624_REG_DRV_LVL : AW_PLAYCFG2, gain)) {
 						break;
 					}
 					playing_gain = gain;
@@ -1128,6 +1350,42 @@ haptic_thread(__unused void *parameter, __unused wait_result_t result)
 	    level == 3 ? "the chip configured and its waveforms loaded, nothing played" : level == 4 ? "one effect played" :
 	    "the motor for Darwin");
 	show_pins();
+	if (is_aw8624) {
+		bus_sda = pin_sda;
+		bus_scl = pin_scl;
+		if (level >= 2) {
+			/*
+			 * AW8624 hardware reset (active-low RSTN on GPIO 2):
+			 * pull LOW >= 1 ms (5 ms), then HIGH, wait >= 2 ms (10 ms) before I2C.
+			 */
+			say("haptic: AW8624 reset sequence: gpio%u LOW 5 ms then HIGH (10 ms settle)\n", pin_reset);
+			reset_pin(false);
+			wait_ms(5);
+			reset_pin(true);
+			wait_ms(10);
+			say("haptic: gpio%u reads %u after AW8624 reset sequence (cfg=%#x io=%#x)\n",
+			    pin_reset, level_of(pin_reset), rd(GPIO_CFG(pin_reset)), rd(GPIO_IO(pin_reset)));
+		}
+		answered = aw8624_chip_answers();
+		if (!answered) {
+			say("haptic: AW8624 at %#x did not answer on gpio%u/%u (reset gpio%u reads %u)\n",
+			    AW_ADDRESS, bus_sda, bus_scl, pin_reset, level_of(pin_reset));
+			if (released) {
+				give_up("the chip does not answer");
+			}
+		} else {
+			aw8624_show_registers();
+			loaded = level >= 3 && aw8624_configure();
+			if (loaded && level == 4) {
+				(void)aw8624_play_effect();
+			} else if (level == 5 && !broken && loaded) {
+				serve();
+			}
+		}
+		say("haptic: done\n");
+		thread_terminate(current_thread());
+	}
+
 	if (level >= 2) {
 		/* Power on the LDO regulator before pulling reset high */
 		haptic_power_on_pmic();
@@ -1179,8 +1437,8 @@ haptic_thread(__unused void *parameter, __unused wait_result_t result)
 		answered = chip_answers();
 	}
 	if (!answered) {
-		say("haptic: (gpio%u reads %u while driven high: %s)\n", PIN_RESET, level_of(PIN_RESET),
-		    level_of(PIN_RESET) ? "the reset line is out: the bus or the chip's supply is the trouble" :
+		say("haptic: (gpio%u reads %u while driven high: %s)\n", pin_reset, level_of(pin_reset),
+		    level_of(pin_reset) ? "the reset line is out: the bus or the chip's supply is the trouble" :
 					  "the line is held down: the chip is in reset or not powered");
 		/* Don't give up if level_of(PIN_RESET) == 0: let's test if we can talk anyway */
 		if (released) {
@@ -1212,13 +1470,28 @@ haptic_thread(__unused void *parameter, __unused wait_result_t result)
 void
 hakios_haptic_init(void)
 {
+	uint32_t aw8624 = 0;
 	thread_t thread;
 
 	if (!PE_parse_boot_argn("haptic", &level, sizeof(level)) || level == 0) {
 		return;
 	}
+	/* haptic=11..15 is compact shorthand for AW8624 levels 1..5 (keeps cmdline within 440 chars) */
+	if (level >= 11 && level <= 15) {
+		level -= 10;
+		aw8624 = 1;
+	}
 	if (level > 5) {
 		level = 5;
+	}
+	if ((PE_parse_boot_argn("haptic_aw8624", &aw8624, sizeof(aw8624)) && aw8624 != 0) || aw8624 != 0) {
+		is_aw8624 = true;
+		pin_sda = AW8624_PIN_SDA;
+		pin_scl = AW8624_PIN_SCL;
+		pin_reset = AW8624_PIN_RESET;
+		pin_int = AW8624_PIN_INT;
+		bus_sda = pin_sda;
+		bus_scl = pin_scl;
 	}
 	if (kernel_thread_start(haptic_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);

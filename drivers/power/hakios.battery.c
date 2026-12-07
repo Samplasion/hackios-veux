@@ -440,9 +440,15 @@ bq27z561_value(uint8_t reg, int32_t low, int32_t high, int32_t apart, int32_t *o
 	for (unsigned tries = 0; tries < 6; tries++) {
 		uint8_t b[2];
 		int32_t v;
+		bool ok;
 
-		if (!veux_i2c_read_reg(VEUX_FG_SDA, VEUX_FG_SCL, VEUX_FG_ADDR, reg, b, 2)) {
+		hakios_i2c0_lock();
+		ok = veux_i2c_read_reg(VEUX_FG_SDA, VEUX_FG_SCL, VEUX_FG_ADDR, reg, b, 2);
+		if (!ok) {
 			veux_i2c_recover(VEUX_FG_SDA, VEUX_FG_SCL);
+		}
+		hakios_i2c0_unlock();
+		if (!ok) {
 			have = false;
 			continue;
 		}
@@ -601,7 +607,9 @@ veux_battery_thread(__unused void *parameter, __unused wait_result_t result)
 	    veux_rd(VEUX_GPIO_CFG(veux_tlmm, VEUX_FG_SDA)),
 	    veux_rd(VEUX_GPIO_CFG(veux_tlmm, VEUX_FG_SCL)),
 	    veux_i2c_in(VEUX_FG_SDA), veux_i2c_in(VEUX_FG_SCL));
+	hakios_i2c0_lock();
 	veux_i2c_recover(VEUX_FG_SDA, VEUX_FG_SCL);
+	hakios_i2c0_unlock();
 	for (unsigned tick = 0;; tick++) {
 		static int32_t rem_mah, full_mah, design_mah, cycles;   /* (the last good ones stay if one read fails) */
 		static uint8_t chg_r0b;

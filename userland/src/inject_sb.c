@@ -536,6 +536,64 @@ signal_view_hook(void)
 	}
 }
 
+/* ---- suppressing CommCenter reconnect retries in SpringBoard ------------------------------------- */
+
+/*
+ * Without CommCenter (denied in mkjobs.py because it crash-loops on missing AppleBasebandPCI /
+ * AppleIPAppender drivers), SpringBoard's SBTelephonyManager and STTelephonyStateProvider create
+ * a CTServerConnection to com.apple.commcenter.xpc and, when it fails, their _serverConnectionDidError:
+ * handler tears it down and schedules a 1-second reconnect loop forever.
+ *
+ * When com.apple.commcenter.xpc is not registered with launchd, make _serverConnectionDidError:
+ * (and _serverConnectionDied:, if present) a no-op so the connection is attempted once at boot and
+ * left alone rather than retried every second. Keeping the non-NULL CTServerConnectionRef avoids
+ * any NULL-dereference risk in callers and does not interfere with Wi-Fi, Settings, or cellular_hook().
+ */
+extern kern_return_t bootstrap_look_up(mach_port_t bootstrap, const char *name, mach_port_t *service);
+
+static void
+commcenter_server_connection_error(id self, SEL selector, ...)
+{
+	static unsigned said;
+
+	if (said++ < 4) {
+		say("hakios: SpringBoard: CommCenter absent; suppressed -[%s %s] reconnect\n",
+		    object_getClassName(self), sel_getName(selector));
+	}
+}
+
+static void
+commcenter_suppress_retries(void)
+{
+	static const char *const classes[] = { "SBTelephonyManager", "STTelephonyStateProvider" };
+	static const char *const selectors[] = { "_serverConnectionDidError:", "_serverConnectionDied:" };
+	mach_port_t service = MACH_PORT_NULL;
+	unsigned hooked = 0;
+
+	if (bootstrap_look_up(bootstrap_port, "com.apple.commcenter.xpc", &service) == KERN_SUCCESS) {
+		if (service != MACH_PORT_NULL) {
+			mach_port_deallocate(mach_task_self(), service);
+		}
+		return;
+	}
+	for (unsigned c = 0; c < sizeof(classes) / sizeof(classes[0]); c++) {
+		Class cls = objc_getClass(classes[c]);
+
+		if (cls == NULL) {
+			continue;
+		}
+		for (unsigned s = 0; s < sizeof(selectors) / sizeof(selectors[0]); s++) {
+			Method method = class_getInstanceMethod(cls, sel_registerName(selectors[s]));
+
+			if (method != NULL) {
+				method_setImplementation(method, (IMP)commcenter_server_connection_error);
+				hooked++;
+			}
+		}
+	}
+	say("hakios: SpringBoard: CommCenter absent; %u reconnect handler(s) silenced\n", hooked);
+}
+
 static void
 cellular_hook(void)
 {
@@ -2349,6 +2407,7 @@ hakios_springboard_init(void)
 		    sysctl_int("kern.hakios.cellular_dbm"), sysctl_int("kern.hakios.cellular_radio"));
 	}
 	cellular_hook();
+	commcenter_suppress_retries();
 	say("hakios: battery UI: shows%% %s, set-shows%% %s, bolt %s, chargePercent %s, setChargePercent %s, lockscreen ring %s\n",
 	    original_battery_view_shows_percentage ? "ok" : "NO",
 	    original_battery_view_set_shows_percentage ? "ok" : "NO",
