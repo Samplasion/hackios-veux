@@ -36,8 +36,8 @@
  *            driver works out from the fuses (8192 * (1000 + icalk) / (1000 + vcalk)), which for
  *            this phone's two chips is the value Android left in them
  *   start    only while the TDM clock runs: power-down off, 2 ms, the PLL locked (status bits 0
- *            and 4); amplifier power-down off, 1 ms, the status as the driver wants it (bits 0, 4,
- *            8, 9); the feedback on; the two mutes off; the interrupts read away; the volume
+ *            and 4); amplifier power-down off, 1 ms, the status as the driver wants it (bits 0, 4
+ *            and 9); the feedback on; the two mutes off; the interrupts read away; the volume
  *            stays at the lowest
  *   volume   stepwise, 6 dB a step (the driver takes one every 100 us), to `below' eighths of a dB
  *            under Android's own level (the profile's 0x05, -2.1 dB, with Android's
@@ -70,6 +70,7 @@
 #include <sys/systm.h>
 #include "hakios.fs1815.h"
 #include <sys/hakios.audio.h>
+#include <sys/hakios.input.h>
 
 extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 extern vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
@@ -262,6 +263,258 @@ i2c_read(bool more)
  */
 static uint32_t taken_cfg[2], taken_io[2];
 
+static bool use_aw88261;
+
+/*
+ * Hardware Qualcomm GENI I2C (qupv3_se10_i2c at 0x04c90000) for veux / SM6375.
+ * Clock offsets from upstream Linux drivers/clk/qcom/gcc-sm6375.c (GCC base 0x01400000);
+ * GENI I2C registers and 19.2 MHz timing table from drivers/i2c/busses/i2c-qcom-geni.c.
+ * Using the hardware SE keeps GPIO 4/5 in UEFI's qup10 function without touching TLMM.
+ */
+#define BLAIR_GCC_VOTE_PHYS     0x01479000UL    /* 4 KB page holding APCS clock vote 1 (0x7900c) */
+#define BLAIR_GCC_HALT_PHYS     0x01453000UL    /* 4 KB page holding wrap1 halt regs (0x53004/008/4d8) and s4's source (0x534dc) */
+#define GCC_QUP1_VOTE_OFF       0x00cUL
+#define GCC_QUP1_M_AHB_BIT      (1u << 17)
+#define GCC_QUP1_S_AHB_BIT      (1u << 18)
+/*
+ * 0x4c90000 is the fifth engine of the wrapper at 0x4c80000 (0x4000 apart), so its clock is wrap1_s4: the stock tree's
+ * clocks = <gcc 136>, GCC_QUPV3_WRAP1_S4_CLK. (s2, bit 23, is the touch screen's 0x4c88000.)
+ */
+#define GCC_QUP1_S4_BIT         (1u << 25)
+#define GCC_QUP1_M_AHB_HALT     0x004UL
+#define GCC_QUP1_S_AHB_HALT     0x008UL
+#define GCC_QUP1_S4_HALT        0x4d8UL
+
+#define GENI_SE10_PHYS          0x04c90000UL
+#define GENI_SE10_SIZE          0x4000UL
+#define GENI_STATUS             0x040
+#define GENI_SER_M_CLK_CFG      0x048
+#define GENI_IF_DISABLE_RO      0x064
+#define GENI_FW_REVISION_RO     0x068
+#define GENI_DMA_MODE_EN        0x258
+#define GENI_TX_PACKING_CFG0    0x260
+#define GENI_TX_PACKING_CFG1    0x264
+#define SE_I2C_TX_TRANS_LEN     0x26c
+#define SE_I2C_RX_TRANS_LEN     0x270
+#define SE_I2C_SCL_COUNTERS     0x278
+#define GENI_RX_PACKING_CFG0    0x284
+#define GENI_RX_PACKING_CFG1    0x288
+#define GENI_M_CMD0             0x600
+#define GENI_M_CMD_CTRL         0x604
+#define GENI_M_IRQ_STATUS       0x610
+#define GENI_M_IRQ_CLEAR        0x618
+#define GENI_TX_FIFO            0x700
+#define GENI_RX_FIFO            0x780
+#define GENI_RX_FIFO_STATUS     0x804
+
+#define GENI_I2C_WRITE          (1u << 27)
+#define GENI_I2C_READ           (2u << 27)
+#define GENI_I2C_STOP_STRETCH   (1u << 2)
+#define GENI_I2C_SLV_ADDR(a)    (((uint32_t)(a) & 0x7fu) << 9)
+#define GENI_M_CMD_DONE         (1u << 0)
+/* M_CMD_OVERRUN | M_ILLEGAL_CMD | M_CMD_FAILURE | GP_IRQ_1 (NACK, bit 10) | GP_IRQ_3 (PROTO, bit 12) | GP_IRQ_4 (ARB, bit 13) */
+#define GENI_I2C_ERR_MASK       ((1u << 1) | (1u << 2) | (1u << 3) | (1u << 10) | (1u << 12) | (1u << 13))
+#define SE_GENI_IOS             0x908
+
+static vm_offset_t blair_gcc_vote, blair_gcc_halt, geni_se;
+static bool geni_ready;
+
+static bool
+geni_wait_clk(vm_offset_t halt_off)
+{
+	for (unsigned i = 0; i < 1000; i++) {
+		uint32_t branch = rd(blair_gcc_halt + halt_off);
+
+		/*
+		 * bit 31: off; bit 1: the hardware gates it by itself. Such a clock (the two AHB ones) is off whenever nobody is at
+		 * the engine, and on for an access: Linux does not look at bit 31 then either (clk-branch.c, clk_branch_wait)
+		 */
+		if ((branch & (1u << 31)) == 0 || (branch & 2u) != 0) {
+			return true;
+		}
+		spin_us(10);
+	}
+	return false;
+}
+
+/* The commands the engine runs in `ms`: looked at, nothing written. 0: nobody is at it. */
+static unsigned
+geni_commands(unsigned ms, uint32_t *last)
+{
+	uint64_t until;
+	unsigned n = 0;
+	bool was = false;
+
+	nanoseconds_to_absolutetime((uint64_t)ms * NSEC_PER_MSEC, &until);
+	for (until += mach_absolute_time(); mach_absolute_time() < until; spin_us(5)) {
+		bool is = rd(geni_se + GENI_STATUS) & 1u;
+
+		if (is && !was) {
+			n++;
+			*last = rd(geni_se + GENI_M_CMD0);
+		}
+		was = is;
+	}
+	return n;
+}
+
+/*
+ * The engine as UEFI set it up and goes on using it (FIFO mode, I2C's bit order, 400 kHz), so nothing of its configuration is
+ * written: it is only made sure that this is what is there, and that UEFI stays away from it while the bus is ours
+ * (hakios_bus_take()). What the first attempts took for a command left over from the boot was UEFI at work.
+ */
+static bool
+geni_i2c_init(void)
+{
+	uint32_t fw_rev, votes, cmd = 0, free, held;
+	const uint32_t wanted = GCC_QUP1_M_AHB_BIT | GCC_QUP1_S_AHB_BIT | GCC_QUP1_S4_BIT;
+
+	if (geni_ready) {
+		return true;
+	}
+	if (blair_gcc_vote == 0) {
+		blair_gcc_vote = ml_io_map(BLAIR_GCC_VOTE_PHYS, 0x1000);
+		blair_gcc_halt = ml_io_map(BLAIR_GCC_HALT_PHYS, 0x1000);
+		geni_se = ml_io_map(GENI_SE10_PHYS, GENI_SE10_SIZE);
+	}
+	if (!hakios_bus_take()) {
+		say("speaker: the loader does not give the amplifiers' bus: they are left alone\n");
+		return false;
+	}
+	votes = rd(blair_gcc_vote + GCC_QUP1_VOTE_OFF);
+	if ((votes & wanted) != wanted) {
+		wr(blair_gcc_vote + GCC_QUP1_VOTE_OFF, votes | wanted);
+	}
+	if (!geni_wait_clk(GCC_QUP1_M_AHB_HALT) || !geni_wait_clk(GCC_QUP1_S_AHB_HALT) || !geni_wait_clk(GCC_QUP1_S4_HALT)) {
+		say("speaker: SE10's clocks do not run (votes %#x, m-ahb %#x, s-ahb %#x, s4 %#x)\n", votes,
+		    rd(blair_gcc_halt + GCC_QUP1_M_AHB_HALT), rd(blair_gcc_halt + GCC_QUP1_S_AHB_HALT),
+		    rd(blair_gcc_halt + GCC_QUP1_S4_HALT));
+		hakios_bus_give();
+		return false;
+	}
+	held = geni_commands(300, &cmd);
+	fw_rev = rd(geni_se + GENI_FW_REVISION_RO);
+	say("speaker: SE10: protocol %u (3: I2C), interface off %#x, DMA mode %u, packing %#x %#x, clock %#x, SCL %#x, lines %#x\n",
+	    fw_rev >> 8 & 0xff, rd(geni_se + GENI_IF_DISABLE_RO), rd(geni_se + GENI_DMA_MODE_EN), rd(geni_se + GENI_TX_PACKING_CFG0),
+	    rd(geni_se + GENI_TX_PACKING_CFG1), rd(geni_se + GENI_SER_M_CLK_CFG), rd(geni_se + SE_I2C_SCL_COUNTERS),
+	    rd(geni_se + SE_GENI_IOS));
+	geni_ready = held == 0 && (fw_rev >> 8 & 0xff) == 3 && !(rd(geni_se + GENI_IF_DISABLE_RO) & 1u) &&
+	    !(rd(geni_se + GENI_DMA_MODE_EN) & 1u) && rd(geni_se + GENI_TX_PACKING_CFG0) == 0x7f8fe &&
+	    rd(geni_se + GENI_TX_PACKING_CFG1) == 0xffefe && rd(geni_se + GENI_RX_PACKING_CFG0) == 0x7f8fe &&
+	    rd(geni_se + GENI_RX_PACKING_CFG1) == 0xffefe;
+	hakios_bus_give();
+	free = geni_commands(300, &cmd);
+	say("speaker: SE10: in 300 ms %u commands of somebody else's while the bus is ours, %u while it is not (the last %#x): %s\n", held,
+	    free, cmd, geni_ready ? "it can be used" : "IT IS LEFT ALONE");
+	return geni_ready;
+}
+
+static bool
+geni_i2c_wait_done(uint32_t *irq_out)
+{
+	for (unsigned i = 0; i < 5000; i++) {
+		uint32_t st = rd(geni_se + GENI_M_IRQ_STATUS);
+		if (st & (GENI_M_CMD_DONE | GENI_I2C_ERR_MASK)) {
+			wr(geni_se + GENI_M_IRQ_CLEAR, st);
+			if (irq_out != NULL) {
+				*irq_out = st;
+			}
+			if (st & GENI_I2C_ERR_MASK) {
+				say("speaker: GENI SE10 error irq=%#x ios=%#x status=%#x\n",
+				    st, rd(geni_se + SE_GENI_IOS), rd(geni_se + GENI_STATUS));
+				/* Abort/cancel if command is still active */
+				if (rd(geni_se + GENI_STATUS) & 1u) {
+					wr(geni_se + GENI_M_CMD_CTRL, 1u << 2);
+					for (unsigned k = 0; k < 1000 && (rd(geni_se + GENI_STATUS) & 1u); k++) {
+						spin_us(10);
+					}
+					wr(geni_se + GENI_M_IRQ_CLEAR, 0xffffffffu);
+				}
+				return false;
+			}
+			return true;
+		}
+		spin_us(10);
+	}
+	say("speaker: GENI SE10 timeout irq=%#x ios=%#x status=%#x\n",
+	    rd(geni_se + GENI_M_IRQ_STATUS), rd(geni_se + SE_GENI_IOS), rd(geni_se + GENI_STATUS));
+	wr(geni_se + GENI_M_CMD_CTRL, 1u << 2);
+	spin_us(100);
+	wr(geni_se + GENI_M_IRQ_CLEAR, 0xffffffffu);
+	return false;
+}
+
+static bool
+geni_i2c_read16_held(uint8_t address, uint8_t reg, uint16_t *value)
+{
+	uint32_t word = 0, st = 0;
+
+	if (!geni_ready) {
+		return false;
+	}
+	wr(geni_se + GENI_M_IRQ_CLEAR, 0xffffffffu);
+	wr(geni_se + SE_I2C_TX_TRANS_LEN, 1);
+	wr(geni_se + GENI_M_CMD0, GENI_I2C_WRITE | GENI_I2C_SLV_ADDR(address) | GENI_I2C_STOP_STRETCH);
+	wr(geni_se + GENI_TX_FIFO, (uint32_t)reg);
+	if (!geni_i2c_wait_done(&st)) {
+		return false;
+	}
+	wr(geni_se + GENI_M_IRQ_CLEAR, 0xffffffffu);
+	wr(geni_se + SE_I2C_RX_TRANS_LEN, 2);
+	wr(geni_se + GENI_M_CMD0, GENI_I2C_READ | GENI_I2C_SLV_ADDR(address));
+	if (!geni_i2c_wait_done(&st)) {
+		return false;
+	}
+	for (unsigned i = 0; i < 1000 && (rd(geni_se + GENI_RX_FIFO_STATUS) & 0x1ffffffu) == 0; i++) {
+		spin_us(10);
+	}
+	word = rd(geni_se + GENI_RX_FIFO);
+	*value = (uint16_t)(((word & 0xffu) << 8) | ((word >> 8) & 0xffu));
+	return true;
+}
+
+static bool
+geni_i2c_write16_held(uint8_t address, uint8_t reg, uint16_t value)
+{
+	uint32_t word = (uint32_t)reg | ((uint32_t)(value >> 8) << 8) | ((uint32_t)(value & 0xffu) << 16);
+	uint32_t st = 0;
+
+	if (!geni_ready) {
+		return false;
+	}
+	wr(geni_se + GENI_M_IRQ_CLEAR, 0xffffffffu);
+	wr(geni_se + SE_I2C_TX_TRANS_LEN, 3);
+	wr(geni_se + GENI_M_CMD0, GENI_I2C_WRITE | GENI_I2C_SLV_ADDR(address));
+	wr(geni_se + GENI_TX_FIFO, word);
+	return geni_i2c_wait_done(&st);
+}
+
+static bool
+geni_i2c_read16(uint8_t address, uint8_t reg, uint16_t *value)
+{
+	bool ok;
+
+	if (!geni_ready || !hakios_bus_take()) {
+		return false;
+	}
+	ok = geni_i2c_read16_held(address, reg, value);
+	hakios_bus_give();
+	return ok;
+}
+
+static bool
+geni_i2c_write16(uint8_t address, uint8_t reg, uint16_t value)
+{
+	bool ok;
+
+	if (!geni_ready || !hakios_bus_take()) {
+		return false;
+	}
+	ok = geni_i2c_write16_held(address, reg, value);
+	hakios_bus_give();
+	return ok;
+}
+
 static bool
 bus_take(void)
 {
@@ -271,7 +524,7 @@ bus_take(void)
 	taken_io[1] = rd(GPIO_IO(PIN_SCL));
 	line(PIN_SDA, true);
 	line(PIN_SCL, true);
-	half_bit();
+	spin_us(100);
 	if (!level(PIN_SDA) || !level(PIN_SCL)) {
 		wr(GPIO_IO(PIN_SDA), taken_io[0] & 2);
 		wr(GPIO_IO(PIN_SCL), taken_io[1] & 2);
@@ -297,6 +550,9 @@ register_read(uint8_t address, uint8_t reg, uint16_t *value)
 {
 	bool answered;
 
+	if (use_aw88261) {
+		return geni_i2c_read16(address, reg, value);
+	}
 	if (!bus_take()) {
 		say("speaker: the I2C bus is not at rest (gpio%u reads %u, gpio%u reads %u): not touched\n", PIN_SDA,
 		    level(PIN_SDA), PIN_SCL, level(PIN_SCL));
@@ -322,6 +578,9 @@ register_write(uint8_t address, uint8_t reg, uint16_t value)
 {
 	bool answered;
 
+	if (use_aw88261) {
+		return geni_i2c_write16(address, reg, value);
+	}
 	if (!bus_take()) {
 		say("speaker: the I2C bus is not at rest (gpio%u reads %u, gpio%u reads %u): not touched\n", PIN_SDA,
 		    level(PIN_SDA), PIN_SCL, level(PIN_SCL));
@@ -396,7 +655,7 @@ amplifier_name(uint16_t id)
 #define SYSST_UVLS              (1u << 14)
 #define SYSST_OVP2S             (1u << 15)
 #define SYSST_PLL_CHECK         (SYSST_CLKS | SYSST_PLLS)
-#define SYSST_CHECK             (SYSST_BSTS | SYSST_SWS | SYSST_CLKS | SYSST_PLLS)
+#define SYSST_READY             (SYSST_BSTS | SYSST_CLKS | SYSST_PLLS)
 #define SYSST_FAULTS            (SYSST_OVP2S | SYSST_UVLS | SYSST_BSTOCS | SYSST_WDS | SYSST_NOCLKS | SYSST_OCDS | SYSST_OTHS)
 
 #define VOLUME_LOWEST           (90 * 8)        /* the driver's "mute volume", in eighths of a dB */
@@ -818,37 +1077,134 @@ fsm_write_word(uint8_t address, uint8_t reg, uint16_t val)
 	return answered;
 }
 
+static int
+monitor_row(const struct amplifier *a, bool temperature, int value, int before)
+{
+	unsigned count = temperature ? a->temp_count : a->vbat_count;
+
+	for (unsigned i = 0; i < count; i++) {
+		int min = temperature ? a->temp_rows[i].min : a->vbat_rows[i].min;
+		int max = temperature ? a->temp_rows[i].max : a->vbat_rows[i].max;
+
+		if (value >= min && value <= max) {
+			return (int)i;
+		}
+	}
+	return before;
+}
+
+static void
+stop_failed(void)
+{
+	if (!broken) {
+		power_down_now("a step of the stop failed");
+	}
+}
+
 bool
-hakios_speaker_prepare(__unused const uint8_t *acf, __unused uint64_t size)
+hakios_speaker_prepare(const uint8_t *acf, uint64_t size)
 {
 	if (tlmm == 0) {
 		tlmm = ml_io_map(TLMM_PHYS, TLMM_SIZE);
 	}
 	broken = false;
+	use_aw88261 = (acf != NULL && size > 0);
+
+	if (use_aw88261) {
+		/* veux DTB: 0x34 is sound-channel 0 (dev 0), 0x35 is sound-channel 1 (dev 1) */
+		amplifiers[0].address = 0x34;
+		amplifiers[0].device = 0;
+		amplifiers[0].where = "0x34, ch 0";
+		amplifiers[1].address = 0x35;
+		amplifiers[1].device = 1;
+		amplifiers[1].where = "0x35, ch 1";
+
+		say("speaker: preparing dual AW88261 smart amplifiers (veux) via GENI SE10 (0x04c90000)\n");
+		if (!geni_i2c_init()) {
+			return false;
+		}
+		if (!acf_profiles(acf, size)) {
+			return false;
+		}
+		for (unsigned i = 0; i < 2; i++) {
+			struct amplifier *a = &amplifiers[i];
+			uint16_t id = 0, h4 = 0, h3 = 0, l4 = 0, l3 = 0, icalk_bits, vcalk_bits;
+			int icalk, vcalk;
+			uint16_t vcalb, ef_or = 0;
+
+			if (!get(a, AW_ID, &id)) {
+				say("speaker: nobody at I2C address %#x: not powered, or not there\n", a->address);
+				power_down_now("an amplifier does not answer");
+				return false;
+			}
+			say("speaker: the amplifier %s: chip ID %#06x, %s\n", a->where, id, amplifier_name(id));
+			if (id != AW_ID_AW88261) {
+				return false;
+			}
+			if (!get(a, AW_EFRH4, &h4) || !get(a, AW_EFRH3, &h3) || !get(a, AW_EFRL4, &l4) || !get(a, AW_EFRL3, &l3)) {
+				return false;
+			}
+			for (unsigned r = 0; r < a->count; r++) {
+				if (a->profile[r][0] == AW_DBGCTRL) {
+					ef_or = a->profile[r][1] & DBGCTRL_EF_OR;
+				}
+			}
+			icalk_bits = ef_or ? ((h4 & 0x3ff) | (l4 & 0x3ff)) : ((h4 & 0x3ff) & (l4 & 0x3ff));
+			vcalk_bits = ef_or ? ((h3 & 0x3ff) | (l3 & 0x3ff)) : ((h3 & 0x3ff) & (l3 & 0x3ff));
+			icalk = 1000 + ((icalk_bits & 0x200) ? (int)icalk_bits - 0x400 : (int)icalk_bits);
+			vcalk = 1000 + ((vcalk_bits & 0x200) ? (int)vcalk_bits - 0x400 : (int)vcalk_bits);
+			if (vcalk <= 0 || icalk <= 0) {
+				say("speaker: the amplifier %s: fuses %#x %#x %#x %#x make no sense\n", a->where, h4, h3, l4, l3);
+				return false;
+			}
+			vcalb = (uint16_t)(8192 * icalk / vcalk);
+			say("speaker: the amplifier %s: fuses %#06x %#06x %#06x %#06x: icalk %d, vcalk %d, vcalb %#06x\n",
+			    a->where, h4, h3, l4, l3, icalk, vcalk, vcalb);
+
+			a->prepared = true;
+			if (!register_write(a->address, AW_ID, AW_SOFT_RESET)) {
+				power_down_now("the soft reset was not acknowledged");
+				return false;
+			}
+			wait_ms(2);
+			for (unsigned r = 0; r < a->count; r++) {
+				uint8_t reg = (uint8_t)a->profile[r][0];
+				uint16_t value = a->profile[r][1], now;
+
+				switch (reg) {
+				case AW_SYSINTM:
+					value = SYSINTM_DEFAULT;
+					break;
+				case AW_SYSCTRL:
+					if (!get(a, AW_SYSCTRL, &now)) {
+						power_down_now("0x04 could not be read");
+						return false;
+					}
+					value = (uint16_t)((value & ~(SYSCTRL_PWDN | SYSCTRL_AMPPD | SYSCTRL_HMUTE)) |
+					    (now & (SYSCTRL_PWDN | SYSCTRL_AMPPD | SYSCTRL_HMUTE)) | SYSCTRL_ULS_HMUTE);
+					break;
+				case AW_I2SCTRL3:
+					value &= (uint16_t)~I2SCTRL3_TXEN;
+					break;
+				case AW_VSNTM1:
+					continue;
+				}
+				if (!put(a, reg, value)) {
+					return false;
+				}
+			}
+			if (!put(a, AW_VSNTM1, vcalb) || !set_volume(a, VOLUME_LOWEST)) {
+				return false;
+			}
+		}
+		say("speaker: BOTH AW88261 AMPLIFIERS ARE CONFIGURED (powered down, muted, lowest volume)\n");
+		return true;
+	}
+
 	say("speaker: preparing FourSemi FS1815 smart amplifiers (malmo)...\n");
-
-	/*
-	 * Force GPIO 4 (SDA) and GPIO 5 (SCL) to GPIO function (function=0, pull-up, input)
-	 * before bus_take(). On malmo these pins start life on qup hardware function; unless
-	 * they are switched to function 0 first, level() reads 0 and bus_take() refuses to work.
-	 */
-	say("speaker: switching gpio4(SDA)/gpio5(SCL) to GPIO function (function=0, pull-up)...\n");
-	wr(GPIO_IO(PIN_SDA), 0);
-	wr(GPIO_CFG(PIN_SDA), CFG_PULL_UP);          /* function=0, pull-up, input */
-	wr(GPIO_IO(PIN_SCL), 0);
-	wr(GPIO_CFG(PIN_SCL), CFG_PULL_UP);
-	spin_us(50);
-	say("speaker: gpio4 cfg=%#x io=%#x reads %u; gpio5 cfg=%#x io=%#x reads %u\n",
-	    rd(GPIO_CFG(PIN_SDA)), rd(GPIO_IO(PIN_SDA)), (rd(GPIO_IO(PIN_SDA)) & 1),
-	    rd(GPIO_CFG(PIN_SCL)), rd(GPIO_IO(PIN_SCL)), (rd(GPIO_IO(PIN_SCL)) & 1));
-
 	show_pins();
-
 	sdz_pins(true);
 	wait_ms(10);
-	say("speaker: SDZ reset released (gpio48 reads %u, gpio59 reads %u)\n",
-	    rd(GPIO_IO(PIN_SDZ0)) & 1, rd(GPIO_IO(PIN_SDZ1)) & 1);
-
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
 		uint8_t addr = a->address;
@@ -857,8 +1213,6 @@ hakios_speaker_prepare(__unused const uint8_t *acf, __unused uint64_t size)
 			power_down_now("an amplifier does not answer");
 			return false;
 		}
-		say("speaker: [%#x] applying fs1815 initial configuration (%u registers)...\n",
-		    addr, (unsigned)(sizeof(fs1815_init_regs) / sizeof(fs1815_init_regs[0])));
 		for (unsigned r = 0; r < sizeof(fs1815_init_regs) / sizeof(fs1815_init_regs[0]); r++) {
 			fsm_write_word(addr, fs1815_init_regs[r].reg, fs1815_init_regs[r].val);
 		}
@@ -874,6 +1228,77 @@ hakios_speaker_start(void)
 	if (broken) {
 		return false;
 	}
+	if (use_aw88261) {
+		for (unsigned i = 0; i < 2; i++) {
+			struct amplifier *a = &amplifiers[i];
+			uint16_t status = 0, interrupts = 0;
+			unsigned tries;
+
+			if (broken || !a->prepared) {
+				return false;
+			}
+			a->started = true;
+			if (!sysctrl(a, SYSCTRL_PWDN, false)) {
+				return false;
+			}
+			wait_ms(2);
+			for (tries = 0; tries < STATUS_TRIES; tries++) {
+				if (!get(a, AW_SYSST, &status)) {
+					power_down_now("the status could not be read");
+					return false;
+				}
+				if ((status & SYSST_PLL_CHECK) == SYSST_PLL_CHECK) {
+					break;
+				}
+				wait_ms(2);
+			}
+			say("speaker: the amplifier %s: status %#06x: its PLL %s\n", a->where, status, tries < STATUS_TRIES ?
+			    "IS LOCKED to the bit clock" : "DOES NOT LOCK: no clock?");
+			if (tries == STATUS_TRIES) {
+				power_down_now("an amplifier's PLL does not lock");
+				return false;
+			}
+			if (!sysctrl(a, SYSCTRL_AMPPD, false)) {
+				return false;
+			}
+			wait_ms(1);
+			/*
+			 * Not yet "switching" (bit 8): the power stage is still muted ("ULS"), and on veux it does not switch before that mute
+			 * is off (status 0x0211 for 20 ms, logs/122251-run.log). Linux's aw88261_dev_check_sysst() does not ask for it here.
+			 */
+			for (tries = 0; tries < STATUS_TRIES; tries++) {
+				if (faulty(a, &status) || (status & SYSST_READY) == SYSST_READY) {
+					break;
+				}
+				wait_ms(2);
+			}
+			if ((status & SYSST_FAULTS) != 0 || (status & SYSST_READY) != SYSST_READY) {
+				say("speaker: the amplifier %s: status %#06x\n", a->where, status);
+				power_down_now((status & SYSST_FAULTS) ? "an amplifier reports a fault" :
+				    "an amplifier's status is not as the driver wants it");
+				return false;
+			}
+			if (!put(a, AW_I2SCTRL3, a->i2sctrl3) ||
+			    !sysctrl(a, SYSCTRL_ULS_HMUTE, false) || !sysctrl(a, SYSCTRL_HMUTE, false)) {
+				return false;
+			}
+			for (tries = 0; tries < STATUS_TRIES && !faulty(a, &status) && !(status & SYSST_SWS); tries++) {
+				wait_ms(2);
+			}
+			if (!get(a, AW_SYSINT, &interrupts) || !get(a, AW_SYSINT, &interrupts) || !put(a, AW_SYSINTM, SYSINTM_DEFAULT)) {
+				power_down_now("the interrupts could not be read");
+				return false;
+			}
+			if (faulty(a, &status)) {
+				say("speaker: the amplifier %s: status %#06x\n", a->where, status);
+				power_down_now("an amplifier reports a fault");
+				return false;
+			}
+			say("speaker: THE AMPLIFIER %s RUNS, unmuted at lowest volume (status %#06x, its power stage %s)\n", a->where, status,
+			    status & SYSST_SWS ? "switches" : "does not switch yet");
+		}
+		return true;
+	}
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
 		uint8_t addr = a->address;
@@ -884,16 +1309,9 @@ hakios_speaker_start(void)
 		if (!a->prepared) {
 			return false;
 		}
-		say("speaker: [%#x] applying fs1815 music playback scene (%u registers)...\n", addr, scene_len);
 		for (unsigned r = 0; r < scene_len; r++) {
 			fsm_write_word(addr, scene[r].reg, scene[r].val);
 		}
-
-		/* Verify writeback on reg 0x20 and 0x5a */
-		uint16_t rb_20 = 0, rb_5a = 0;
-		register_read(addr, 0x20, &rb_20);
-		register_read(addr, 0x5a, &rb_5a);
-		say("speaker: [%#x] music scene active: 0x20=%#06x, 0x5a=%#06x\n", addr, rb_20, rb_5a);
 		a->started = true;
 		say("speaker: THE AMPLIFIER %s RUNS (FS1815)\n", a->where);
 	}
@@ -901,8 +1319,51 @@ hakios_speaker_start(void)
 }
 
 bool
-hakios_speaker_volume(__unused uint32_t below, __unused uint32_t step_ms)
+hakios_speaker_volume(uint32_t below, uint32_t step_ms)
 {
+	uint16_t status;
+
+	if (!use_aw88261) {
+		return hakios_speaker_healthy();
+	}
+	if (below > VOLUME_LOWEST) {
+		below = VOLUME_LOWEST;
+	}
+	for (;;) {
+		bool moved = false;
+
+		for (unsigned i = 0; i < 2; i++) {
+			struct amplifier *a = &amplifiers[i];
+			uint32_t target = a->volume_at + below, next;
+
+			if (broken || !a->started) {
+				return false;
+			}
+			if (target > VOLUME_LOWEST) {
+				target = VOLUME_LOWEST;
+			}
+			if (a->volume == target) {
+				continue;
+			}
+			next = a->volume > target ? (a->volume - target > VOLUME_STEP ? a->volume - VOLUME_STEP : target) :
+			    (target - a->volume > VOLUME_STEP ? a->volume + VOLUME_STEP : target);
+			if (!set_volume(a, (uint16_t)next)) {
+				return false;
+			}
+			if (step_ms >= 10 && faulty(a, &status)) {
+				say("speaker: the amplifier %s: status %#06x\n", a->where, status);
+				power_down_now("an amplifier reports a fault");
+				return false;
+			}
+			moved = true;
+		}
+		if (!moved) {
+			break;
+		}
+		if (step_ms) {
+			wait_ms(step_ms);
+		}
+	}
 	return hakios_speaker_healthy();
 }
 
@@ -911,10 +1372,20 @@ hakios_speaker_healthy(void)
 {
 	for (unsigned i = 0; i < 2; i++) {
 		struct amplifier *a = &amplifiers[i];
+		uint16_t status;
+
 		if (broken) {
 			return false;
 		}
 		if (!a->started) {
+			continue;
+		}
+		if (use_aw88261) {
+			if (faulty(a, &status)) {
+				say("speaker: the amplifier %s: status %#06x\n", a->where, status);
+				power_down_now("an amplifier reports a fault");
+				return false;
+			}
 			continue;
 		}
 		if (!i2c_probe_address(a->address)) {
@@ -927,9 +1398,45 @@ hakios_speaker_healthy(void)
 }
 
 uint32_t
-hakios_speaker_monitor(__unused bool tell)
+hakios_speaker_monitor(bool tell)
 {
-	return 0;
+	uint32_t wanted = 0;
+
+	if (!use_aw88261) {
+		return 0;
+	}
+	for (unsigned i = 0; i < 2; i++) {
+		struct amplifier *a = &amplifiers[i];
+		uint16_t vbat = 0, temp = 0;
+		int t = 0, v = 0;
+		uint32_t less = 0;
+
+		if (broken || !a->started) {
+			continue;
+		}
+		if (!get(a, AW_VBAT, &vbat) || !get(a, AW_TEMP, &temp)) {
+			continue;
+		}
+		a->temps[a->looks % 3] = (temp & 0x200) ? (int)(temp & 0x3ff) - 0x400 : (int)(temp & 0x3ff);
+		a->vbats[a->looks % 3] = (int)(vbat & 0x3ff) * 6025 / 1023;
+		a->looks++;
+		for (unsigned k = 0; k < 3 && k < a->looks; k++) {
+			t += a->temps[k];
+			v += a->vbats[k];
+		}
+		t /= (int)(a->looks < 3 ? a->looks : 3);
+		v /= (int)(a->looks < 3 ? a->looks : 3);
+		a->temp_row = monitor_row(a, true, t, a->temp_row);
+		a->vbat_row = monitor_row(a, false, v, a->vbat_row);
+		less = (a->temp_row >= 0 ? a->temp_rows[a->temp_row].less : 0) + (a->vbat_row >= 0 ? a->vbat_rows[a->vbat_row].less : 0);
+		if (less > wanted) {
+			wanted = less;
+		}
+		if (tell) {
+			say("speaker: the amplifier %s: %d C, %d mV: %u.%03u dB less\n", a->where, t, v, less / 8, less % 8 * 125);
+		}
+	}
+	return wanted;
 }
 
 void
@@ -944,7 +1451,31 @@ hakios_speaker_stop(void)
 		if (!a->started) {
 			continue;
 		}
-		say("speaker: the amplifier %s is stopped (applying fs1815 off scene)\n", a->where);
+		if (use_aw88261) {
+			if (!sysctrl(a, SYSCTRL_ULS_HMUTE, true)) {
+				stop_failed();
+				return;
+			}
+			while (a->volume < VOLUME_LOWEST) {
+				if (!set_volume(a, (uint16_t)(a->volume + VOLUME_STEP > VOLUME_LOWEST ? VOLUME_LOWEST : a->volume + VOLUME_STEP))) {
+					stop_failed();
+					return;
+				}
+				wait_ms(1);
+			}
+			if (!sysctrl(a, SYSCTRL_HMUTE, true) || !put(a, AW_I2SCTRL3, (uint16_t)(a->i2sctrl3 & ~I2SCTRL3_TXEN))) {
+				stop_failed();
+				return;
+			}
+			wait_ms(1);
+			if (!sysctrl(a, SYSCTRL_AMPPD, true) || !sysctrl(a, SYSCTRL_PWDN, true)) {
+				stop_failed();
+				return;
+			}
+			a->started = false;
+			say("speaker: THE AMPLIFIER %s IS POWERED DOWN\n", a->where);
+			continue;
+		}
 		for (unsigned r = 0; r < sizeof(fs1815_scene_off) / sizeof(fs1815_scene_off[0]); r++) {
 			fsm_write_word(addr, fs1815_scene_off[r].reg, fs1815_scene_off[r].val);
 		}

@@ -1627,12 +1627,12 @@ struct loader_block {
 		uint32_t part;
 		uint64_t lba, count;           /* in the partition's own blocks */
 		uint32_t op;                   /* BLOCK_OP_READ, BLOCK_OP_WRITE */
-		uint32_t reserved;
+		volatile uint32_t bus_hold;    /* not 0: UEFI is to stay off the I2C buses (bus_held(), below) */
 	} ask __attribute__((aligned(128)));
 	/* written by the loader: answered becomes request when the data is in the buffer */
 	struct {
 		volatile uint32_t answered;
-		uint32_t reserved;
+		volatile uint32_t bus_held;    /* bus_hold's number once it does; 0 from a loader that does not know it */
 		int64_t status;                /* the EFI status of the read, 0 when it went well */
 		uint64_t served, failed, bytes, ticks;
 	} answer __attribute__((aligned(128)));
@@ -2173,6 +2173,42 @@ block_io2_probe(efi_handle h, efi_block_io *bio)
 	    t_sync * 1000000 / freq, t_issue * 1000000 / freq, returned_done, t_all * 1000000 / freq, pending);
 }
 
+/*
+ * The kernel wants an I2C bus that UEFI uses too. On veux every handle_event() of UEFI's USB driver asks the charger (BQ25890,
+ * 0x6a on i2c@4c90000) whether a cable is there, and the watch loop below calls it all the time: some 1100 reads a second for
+ * as long as a kernel runs, on the bus of the speakers' amplifiers (2026-12-07, logs/121332-run.log). While ask.bus_hold is not
+ * 0 the loop makes no such call and says so in answer.bus_held; storage is served as ever. For 3 s at most: a kernel that died
+ * holding the bus must not cost the computer its loader.
+ */
+static int
+bus_held(void)
+{
+	static uint32_t expired;
+	static uint64_t began;
+	uint64_t ask = (uint64_t)(uintptr_t)&block_shared.ask, answer = (uint64_t)(uintptr_t)&block_shared.answer;
+	uint32_t hold, held = block_shared.answer.bus_held;
+
+	if (!block_enabled) {
+		return 0;
+	}
+	flush_dcache(ask, ask + sizeof(block_shared.ask));
+	hold = block_shared.ask.bus_hold;
+	if (hold != 0 && hold == held && READ_SYSREG(CNTVCT_EL0) - began > 3 * READ_SYSREG(CNTFRQ_EL0)) {
+		expired = hold;
+	}
+	if (hold == 0) {
+		expired = 0;
+	} else if (hold == expired) {
+		hold = 0;
+	}
+	if (hold != held) {
+		began = READ_SYSREG(CNTVCT_EL0);
+		block_shared.answer.bus_held = hold;
+		clean_dcache(answer, answer + sizeof(block_shared.answer));
+	}
+	return hold != 0;
+}
+
 /* one request, if there is one: called from core 0's watch loop while the kernel runs */
 static void
 block_poll(void)
@@ -2447,7 +2483,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			last_pet = READ_SYSREG(CNTVCT_EL0);
 		}
 		/* Qualcomm's UEFI charger stack owns the PMIC/GLINK side; keep XNU's cache live. */
-		if (charger_enabled && seconds_since(last_battery) >= 5 && hc_list_is_uefis()) {
+		if (charger_enabled && seconds_since(last_battery) >= 5 && hc_list_is_uefis() && !bus_held()) {
 			/* (not while the kernel's own transfer list is in: Qualcomm's DXEs are not to touch the storage) */
 			charger_poll();
 			last_battery = READ_SYSREG(CNTVCT_EL0);
@@ -2465,7 +2501,9 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 		if (block_enabled) {
 			block_poll();
 		}
-		usb_poll_command();
+		if (!bus_held()) {
+			usb_poll_command();
+		}
 		if (block_enabled) {
 			/*
 			 * The pause is spent looking at the kernel's mailbox: with one look a pass, a
@@ -2474,6 +2512,7 @@ run_on_other_cpu(uint64_t mpidr, uint64_t entry, uint64_t boot_args_pa, const st
 			 */
 			for (int k = 0; k < 64; k++) {
 				block_poll();
+				(void)bus_held();
 				for (volatile int i = 0; i < 300; i++) {
 				}
 			}

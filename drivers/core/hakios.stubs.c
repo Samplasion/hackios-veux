@@ -55,6 +55,8 @@ void hakios_pmic_poweroff(__unused bool reboot) {}
 #endif
 
 #ifndef HAKIOS_UFS
+bool hakios_bus_take(void) { return false; }    /* (the page the loader is asked through is the storage's) */
+void hakios_bus_give(void) {}
 void hakios_ufs_init(void) {}
 void hakios_ufs_report(__unused const char *when) {}
 bool hakios_ufs_dev(__unused dev_t dev) { return false; }

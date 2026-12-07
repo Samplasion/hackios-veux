@@ -64,6 +64,8 @@
 
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern void IOSleep(unsigned int milliseconds);
+extern boolean_t ml_get_interrupts_enabled(void);
+extern int get_preemption_level(void);
 extern void loader_return(void);        /* osfmk/arm64/loader_return.c */
 extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);   /* osfmk/arm64/caches_asm.s */
 
@@ -121,11 +123,11 @@ struct loader_block {
 		uint32_t part;
 		uint64_t lba, count;
 		uint32_t op;                   /* BLOCK_OP_READ, BLOCK_OP_WRITE */
-		uint32_t reserved;
+		volatile uint32_t bus_hold;    /* hakios_bus_take() */
 	} ask __attribute__((aligned(128)));
 	struct {
 		volatile uint32_t answered;
-		uint32_t reserved;
+		volatile uint32_t bus_held;
 		int64_t status;
 		uint64_t served, failed, bytes, ticks;
 	} answer __attribute__((aligned(128)));
@@ -1703,6 +1705,73 @@ SYSCTL_PROC(_kern_hakios, OID_AUTO, ufs_native, CTLTYPE_INT | CTLFLAG_RW | CTLFL
     ufs_sysctl_native, "I", "1: the phone's storage is read by this kernel's own UFS driver, 0: through the loader");
 SYSCTL_QUAD(_kern_hakios, OID_AUTO, ufs_native_fallbacks, CTLFLAG_RD | CTLFLAG_LOCKED, &ufs_native_fallbacks,
     "times a read of this kernel's own UFS driver failed and the loader's was used instead");
+
+/* ---- an I2C bus that UEFI uses too ---- */
+
+/*
+ * UEFI stays resident on core 0 and its USB driver asks the charger on i2c@4c90000 (veux) a thousand times a second whether a
+ * cable is there. A transfer of ours in the middle of one of its own spoils both: UEFI waits for an answer that does not
+ * come, and the storage, which the same core serves, waits with it. So the loader is asked to keep UEFI quiet for as long as
+ * a transfer takes (xnuloader/loader.c, bus_held()), and the drivers on that bus, the charger's and the amplifiers', take
+ * turns. False: no loader that knows this, or no answer; then the bus is not to be touched. Hold it for well under 3 s.
+ */
+static LCK_GRP_DECLARE(bus_group, "hakios.bus");
+static LCK_MTX_DECLARE(bus_lock, &bus_group);
+static uint32_t bus_number;
+static bool bus_unlocked;               /* taken with interrupts off (the amplifiers' power-down in a panic): no lock, no sleep */
+
+bool
+hakios_bus_take(void)
+{
+	uint64_t started = mach_absolute_time(), us = 0;
+	bool atomic = !ml_get_interrupts_enabled() || get_preemption_level() != 0;
+
+	if (ufs_page == NULL || ufs_dead) {
+		return false;
+	}
+	if (atomic) {
+		bus_unlocked = true;
+	} else {
+		lck_mtx_lock(&bus_lock);
+	}
+	if (++bus_number == 0) {
+		bus_number = 1;
+	}
+	ufs_page->ask.bus_hold = bus_number;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	while (ufs_page->answer.bus_held != bus_number) {
+		absolutetime_to_nanoseconds(mach_absolute_time() - started, &us);
+		us /= 1000;
+		if (us > (atomic ? 20000 : 2000000)) {
+			static bool said;
+
+			hakios_bus_give();
+			if (!said && !atomic) {
+				said = true;
+				printf("ufs: the loader does not give the shared I2C bus (one from before bus_held()?): it is left alone\n");
+			}
+			return false;
+		}
+		if (atomic || us < 2000) {
+			__builtin_arm_yield();
+		} else {
+			IOSleep(1);
+		}
+	}
+	return true;
+}
+
+void
+hakios_bus_give(void)
+{
+	ufs_page->ask.bus_hold = 0;
+	__asm__ volatile ("dsb sy" ::: "memory");
+	if (bus_unlocked) {
+		bus_unlocked = false;
+	} else {
+		lck_mtx_unlock(&bus_lock);
+	}
+}
 
 /* ---- bringing it up ---- */
 

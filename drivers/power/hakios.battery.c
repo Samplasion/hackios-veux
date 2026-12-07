@@ -488,22 +488,31 @@ bq25890_read8(uint8_t reg, uint8_t *out)
 }
 
 /*
- * The charger's bus (gpio4 and gpio5, qupv3_se10_i2c, "qcom,shared" in the stock tree). Both runs that went to it three
- * seconds into the boot and kept its pins hung the phone before a word of it was in the log (2026-12-06,
- * logs/230001-run.log). Gone to 40 s in, with the pins put back as they were found after every use, it answers
- * (logs/230515-run.log); which of the two made the difference is not known, so both stay. battery=4 says each step and
- * waits 8 s before it, long enough for the computer to fetch the log: the last one said is then the one that hangs.
+ * The charger's bus (gpio4 and gpio5, qupv3_se10_i2c, "qcom,shared" in the stock tree) is UEFI's as well, which reads the
+ * charger all the time from core 0 (hakios_bus_take(), drivers/storage/hakios.ufs.c); going to it without asking hung the
+ * phone (2026-12-06, logs/230001-run.log, and again 10 s into a boot). So it is taken for each use, and the pins are put back
+ * as they were found. battery=4 says each step and waits 8 s before it, long enough for the computer to fetch the log: the
+ * last one said is then the one that hangs.
  */
 static bool veux_chg_slow;
 static uint32_t veux_chg_at = 40;       /* boot-arg battery_at=N: seconds after this driver's start to go to the charger */
 static uint32_t chg_cfg[2], chg_io[2];
 
-static void
+static bool
 chg_bus_take(void)
 {
+	if (!hakios_bus_take()) {
+		return false;
+	}
+	/* as found each time: UEFI's, between two of its transfers */
+	chg_cfg[0] = veux_rd(VEUX_GPIO_CFG(veux_tlmm, VEUX_CHG_SDA));
+	chg_cfg[1] = veux_rd(VEUX_GPIO_CFG(veux_tlmm, VEUX_CHG_SCL));
+	chg_io[0] = veux_rd(VEUX_GPIO_IO(veux_tlmm, VEUX_CHG_SDA));
+	chg_io[1] = veux_rd(VEUX_GPIO_IO(veux_tlmm, VEUX_CHG_SCL));
 	veux_i2c_line(VEUX_CHG_SDA, true);
 	veux_i2c_line(VEUX_CHG_SCL, true);
 	veux_spin_us(VEUX_I2C_BYTE_US);
+	return true;
 }
 
 static void
@@ -513,6 +522,7 @@ chg_bus_back(void)
 	veux_wr(VEUX_GPIO_IO(veux_tlmm, VEUX_CHG_SCL), chg_io[1] & 2u);
 	veux_wr(VEUX_GPIO_CFG(veux_tlmm, VEUX_CHG_SDA), chg_cfg[0]);
 	veux_wr(VEUX_GPIO_CFG(veux_tlmm, VEUX_CHG_SCL), chg_cfg[1]);
+	hakios_bus_give();
 }
 
 static void bq25890_settings(void);
@@ -533,14 +543,10 @@ chg_steps(void)
 	uint8_t v = 0;
 	bool ok;
 
-	chg_announce("read the configuration of gpio4 and gpio5");
-	chg_cfg[0] = veux_rd(VEUX_GPIO_CFG(veux_tlmm, VEUX_CHG_SDA));
-	chg_cfg[1] = veux_rd(VEUX_GPIO_CFG(veux_tlmm, VEUX_CHG_SCL));
-	chg_io[0] = veux_rd(VEUX_GPIO_IO(veux_tlmm, VEUX_CHG_SDA));
-	chg_io[1] = veux_rd(VEUX_GPIO_IO(veux_tlmm, VEUX_CHG_SCL));
-	veux_say("battery: charger: cfg %#x %#x, io %#x %#x\n", chg_cfg[0], chg_cfg[1], chg_io[0], chg_io[1]);
 	chg_announce("make them inputs with a pull-up, and put them back");
-	chg_bus_take();
+	if (!chg_bus_take()) {
+		return false;
+	}
 	veux_say("battery: charger: released, the lines read %u %u\n", veux_i2c_in(VEUX_CHG_SDA), veux_i2c_in(VEUX_CHG_SCL));
 	ok = veux_i2c_in(VEUX_CHG_SDA) && veux_i2c_in(VEUX_CHG_SCL);
 	chg_bus_back();
@@ -549,7 +555,9 @@ chg_steps(void)
 		return false;
 	}
 	chg_announce("send address 0x6a alone (a write of nothing)");
-	chg_bus_take();
+	if (!chg_bus_take()) {
+		return false;
+	}
 	veux_i2c_start(VEUX_CHG_SDA, VEUX_CHG_SCL);
 	ok = veux_i2c_put(VEUX_CHG_SDA, VEUX_CHG_SCL, VEUX_CHG_ADDR << 1);
 	veux_i2c_stop(VEUX_CHG_SDA, VEUX_CHG_SCL);
@@ -559,7 +567,9 @@ chg_steps(void)
 		return false;
 	}
 	chg_announce("read its status, register 0x0b");
-	chg_bus_take();
+	if (!chg_bus_take()) {
+		return false;
+	}
 	ok = bq25890_read8(0x0b, &v);
 	chg_bus_back();
 	veux_say("battery: charger: status %#x (%s)\n", v, ok ? "read twice alike" : "NO TWO READS ALIKE");
@@ -567,7 +577,9 @@ chg_steps(void)
 		return false;
 	}
 	chg_announce("read its settings");
-	chg_bus_take();
+	if (!chg_bus_take()) {
+		return false;
+	}
 	bq25890_settings();
 	chg_bus_back();
 	return true;
@@ -635,9 +647,10 @@ veux_battery_thread(__unused void *parameter, __unused wait_result_t result)
 			veux_use_chg = chg_answers = chg_steps();
 		}
 		if (chg_answers) {
-			chg_bus_take();
-			got_chg |= bq25890_read8(0x0b, &chg_r0b);
-			chg_bus_back();
+			if (chg_bus_take()) {
+				got_chg |= bq25890_read8(0x0b, &chg_r0b);
+				chg_bus_back();
+			}
 		}
 
 		int32_t temp_c100 = temp_dk * 10 - 27315;
@@ -693,9 +706,10 @@ veux_battery_thread(__unused void *parameter, __unused wait_result_t result)
 
 			delay_for_interval(500, NSEC_PER_MSEC);
 			if (chg_answers) {
-				chg_bus_take();
-				(void)bq25890_read8(0x0b, &now);
-				chg_bus_back();
+				if (chg_bus_take()) {
+					(void)bq25890_read8(0x0b, &now);
+					chg_bus_back();
+				}
 				if (((now ^ chg_r0b) & 0xfcu) != 0) {
 					break;
 				}

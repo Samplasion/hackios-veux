@@ -232,10 +232,60 @@ static const struct {
 static uint32_t found_cfg[TDM_PINS], found_io[TDM_PINS];
 static bool pins_taken;
 
+#define APR_SVC_AFE                                     4
+#define AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST       0x000100f4u
+#define AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST   0x000100f5u
+#define AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST     0x000100f6u
+#define LPASS_HW_DCODEC_BLOCK                           4
+
+static bool command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const void *payload, uint32_t length,
+    uint32_t wanted, struct hakios_apr_answer *answer);
+
+/*
+ * veux's amplifiers are on the secondary MI2S, whose pins are the audio block's own: gpio10 to 12 of lpi_pinctrl@a7c0000 (the
+ * stock tree's cdc_sec_mi2s_gpios, aud_active). Its registers are there only while the DSP keeps the block powered for us
+ * (lpass_audio_hw_vote), so without its yes they are not touched. gpio13, data from the amplifiers, is not needed to play.
+ */
+static struct block lpi_tlmm = { "lpi pinctrl", 0x0a7c0000, 0x20000 };
+static const struct {
+	unsigned pin, func;
+	const char *name;
+} lpi_mi2s_pins[] = {
+	{ 10, 1, "lpi_gpio10 (sec mi2s sck)" },
+	{ 11, 1, "lpi_gpio11 (sec mi2s ws)" },
+	{ 12, 2, "lpi_gpio12 (sec mi2s sd0)" },
+};
+#define LPI_MI2S_PINS           (sizeof(lpi_mi2s_pins) / sizeof(lpi_mi2s_pins[0]))
+static uint32_t lpi_found_cfg[LPI_MI2S_PINS], lpi_found_io[LPI_MI2S_PINS];
+static uint32_t lpi_vote_handle;
+static bool lpi_voted, lpi_pins_taken;
+
 static void
 pins_on(void)
 {
 	if (is_blair()) {
+		struct { uint32_t block; char name[8]; } __attribute__((packed)) req = { LPASS_HW_DCODEC_BLOCK, "hakios" };
+		struct hakios_apr_answer ans;
+
+		if (command("LPASS DCODEC hardware vote for LPI pins", APR_SVC_AFE, 0,
+		    AFE_CMD_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &req, sizeof(req),
+		    AFE_CMD_RSP_REMOTE_LPASS_CORE_HW_VOTE_REQUEST, &ans)) {
+			lpi_vote_handle = ans.words[0];
+			lpi_voted = true;
+			say("sound: the DSP keeps the audio pins' block powered (handle %#x)\n", lpi_vote_handle);
+			for (unsigned i = 0; i < LPI_MI2S_PINS; i++) {
+				lpi_found_cfg[i] = get(&lpi_tlmm, lpi_mi2s_pins[i].name, 0x1000 * lpi_mi2s_pins[i].pin);
+				lpi_found_io[i] = get(&lpi_tlmm, lpi_mi2s_pins[i].name, 0x1000 * lpi_mi2s_pins[i].pin + 4);
+			}
+			lpi_pins_taken = true;
+			for (unsigned i = 0; i < LPI_MI2S_PINS; i++) {
+				uint32_t cfg = (lpi_found_cfg[i] & ~0x3ffu) | (lpi_mi2s_pins[i].func << 2) | CFG_8MA | CFG_OUTPUT;
+
+				put(&lpi_tlmm, lpi_mi2s_pins[i].name, 0x1000 * lpi_mi2s_pins[i].pin + 4, 2);
+				put(&lpi_tlmm, lpi_mi2s_pins[i].name, 0x1000 * lpi_mi2s_pins[i].pin, cfg);
+				get(&lpi_tlmm, lpi_mi2s_pins[i].name, 0x1000 * lpi_mi2s_pins[i].pin);
+			}
+		}
 		return;
 	}
 	for (unsigned i = 0; i < TDM_PINS; i++) {
@@ -252,6 +302,19 @@ pins_on(void)
 static void
 pins_off(void)
 {
+	if (lpi_pins_taken) {
+		for (unsigned i = 0; i < LPI_MI2S_PINS; i++) {
+			put(&lpi_tlmm, lpi_mi2s_pins[i].name, 0x1000 * lpi_mi2s_pins[i].pin, lpi_found_cfg[i]);
+			put(&lpi_tlmm, lpi_mi2s_pins[i].name, 0x1000 * lpi_mi2s_pins[i].pin + 4, lpi_found_io[i] & 2);
+		}
+		lpi_pins_taken = false;
+	}
+	if (lpi_voted) {
+		struct { uint32_t block, handle; } __attribute__((packed)) rel = { LPASS_HW_DCODEC_BLOCK, lpi_vote_handle };
+		(void)command("LPASS DCODEC hardware devote", APR_SVC_AFE, 0,
+		    AFE_CMD_REMOTE_LPASS_CORE_HW_DEVOTE_REQUEST, &rel, sizeof(rel), 0, NULL);
+		lpi_voted = false;
+	}
 	if (!pins_taken) {
 		return;
 	}
@@ -283,7 +346,6 @@ pin_activity(unsigned pin, const char *name, uint32_t *changes, uint32_t *ones)
 
 /* ---- APR ------------------------------------------------------------------------------------------- */
 
-#define APR_SVC_AFE             4
 #define APR_SVC_ASM             7
 #define APR_SVC_ADM             8
 #define APR_BASIC_RSP_RESULT    0x000110e8u
@@ -338,6 +400,7 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
 #define AFE_PORT_CMD_SET_PARAM_V2               0x000100efu
 #define AFE_SVC_CMD_SET_PARAM                   0x000100f3u
 #define AFE_MODULE_AUDIO_DEV_INTERFACE          0x0001020cu
+#define AFE_PARAM_ID_I2S_CONFIG                 0x0001020du
 #define AFE_PARAM_ID_TDM_CONFIG                 0x0001029du
 #define AFE_MODULE_TDM                          0x0001028au
 #define AFE_PARAM_ID_PORT_SLOT_MAPPING_CONFIG   0x00010297u
@@ -347,16 +410,27 @@ command(const char *what, uint8_t service, uint16_t port, uint32_t opcode, const
 #define AFE_MODULE_CLOCK_SET                    0x0001028fu
 #define AFE_PARAM_ID_CLOCK_SET                  0x00010290u
 
-#define PORT                    0x9000          /* PRI_TDM_RX_0 */
+#define PORT                    0x9000          /* PRI_TDM_RX_0 (redwood) */
+#define PORT_SEC_MI2S_RX        0x1002          /* SEC_MI2S_RX (veux / SM6375) */
+#define ACTIVE_PORT             (is_blair() ? PORT_SEC_MI2S_RX : PORT)
 #define GROUP                   0x9100          /* PRI_TDM_RX */
 #define GROUP_OTHER_PORT        0x9002
 #define PORT_INVALID            0xffff
 #define CLOCK_PRI_TDM_IBIT      0x200
+#define CLOCK_SEC_MI2S_IBIT     0x102
+#define CLOCK_COUPLE_NO         1
 #define CLOCK_INVERT_COUPLE_NO  4
 #define RATE                    48000
 #define SLOTS                   2
 #define SLOT_BITS               32
 #define PORT_BITS               32              /* the mixer path's S32_LE */
+
+struct afe_i2s {
+	uint32_t version;
+	uint16_t bit_width, channel_mode, mono_stereo, ws_src;
+	uint32_t sample_rate;
+	uint16_t data_format, reserved;
+} __attribute__((packed));
 
 struct afe_param {
 	uint32_t module, param;
@@ -420,7 +494,7 @@ afe_port_param(const char *what, uint32_t module, uint32_t param, const void *da
 	struct afe_param *p = (struct afe_param *)(packet + 16);
 
 	bzero(packet, sizeof(packet));
-	*(uint16_t *)packet = PORT;
+	*(uint16_t *)packet = ACTIVE_PORT;
 	*(uint16_t *)(packet + 2) = (uint16_t)(sizeof(*p) + size);
 	p->module = module;
 	p->param = param;
@@ -434,6 +508,12 @@ static bool clock_on, group_on, port_on;
 static bool
 afe_clock(bool on)
 {
+	if (is_blair()) {
+		struct afe_clock_set clock = { 1, CLOCK_SEC_MI2S_IBIT, RATE * SLOT_BITS * SLOTS, CLOCK_COUPLE_NO, 0, on };
+
+		return afe_service_param(on ? "the SEC_MI2S bit clock (0x102) at 3.072 MHz, on" : "the SEC_MI2S bit clock, off",
+		           AFE_MODULE_CLOCK_SET, AFE_PARAM_ID_CLOCK_SET, &clock, sizeof(clock));
+	}
 	struct afe_clock_set clock = { 1, CLOCK_PRI_TDM_IBIT, RATE * SLOT_BITS * SLOTS, CLOCK_INVERT_COUPLE_NO, 0, on };
 
 	return afe_service_param(on ? "the TDM bit clock (0x200) at 3.072 MHz, on" : "the TDM bit clock, off", AFE_MODULE_CLOCK_SET,
@@ -443,6 +523,26 @@ afe_clock(bool on)
 static bool
 afe_on(void)
 {
+	if (is_blair()) {
+		struct afe_i2s i2s = {
+			.version = 1, .bit_width = PORT_BITS, .channel_mode = 1, /* AFE_PORT_I2S_SD0 */
+			.mono_stereo = 1, /* AFE_PORT_I2S_STEREO */ .ws_src = 1, /* INTERNAL */
+			.sample_rate = RATE, .data_format = 0, .reserved = 0,
+		};
+		uint16_t start[2] = { PORT_SEC_MI2S_RX, 0 };
+
+		announce("the DSP is asked for the SEC_MI2S_RX bit clock, port 0x1002 config and start (AFE)");
+		clock_on = afe_clock(true);
+		if (!clock_on) {
+			return false;
+		}
+		if (!afe_port_param("the port 0x1002: SEC_MI2S_RX, 2 ch 32-bit at 48 kHz, SD0, internal WS",
+		    AFE_MODULE_AUDIO_DEV_INTERFACE, AFE_PARAM_ID_I2S_CONFIG, &i2s, sizeof(i2s))) {
+			return false;
+		}
+		port_on = command("the port 0x1002, started", APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_START, start, sizeof(start), 0, NULL);
+		return port_on;
+	}
 	struct afe_group_tdm group = {
 		.version = 1, .group = GROUP, .ports = { PORT, GROUP_OTHER_PORT, PORT_INVALID, PORT_INVALID, PORT_INVALID,
 		                                         PORT_INVALID, PORT_INVALID, PORT_INVALID },
@@ -482,11 +582,12 @@ afe_on(void)
 static void
 afe_off(void)
 {
-	uint16_t stop[2] = { PORT, 0 };
+	uint16_t stop[2] = { ACTIVE_PORT, 0 };
 	struct afe_group_enable disable = { GROUP, 0 };
 
 	if (port_on) {
-		command("the port 0x9000, stopped", APR_SVC_AFE, 0, AFE_PORT_CMD_DEVICE_STOP, stop, sizeof(stop), 0, NULL);
+		command(is_blair() ? "the port 0x1002, stopped" : "the port 0x9000, stopped", APR_SVC_AFE, 0,
+		    AFE_PORT_CMD_DEVICE_STOP, stop, sizeof(stop), 0, NULL);
 		port_on = false;
 	}
 	if (group_on) {
@@ -569,7 +670,7 @@ space_find(void)
 	}
 	space.page = idr1 >> 31 ? 0x10000 : 0x1000;
 	space.pages = 2u << (idr1 >> 28 & 7);
-	if (2 * space.pages * space.page != 0x100000) {
+	if (2 * space.pages * space.page != 0x100000 && (!is_blair() || 2 * space.pages * space.page != 0x80000)) {
 		say("sound: the SMMU says it has 2 x %u pages of %#x bytes, not a megabyte: its contexts are not looked for\n",
 		    space.pages, space.page);
 		return false;
@@ -878,7 +979,7 @@ stream_on(void)
 		uint16_t channels, bits;
 		uint32_t rate;
 		uint8_t map[8];
-	} __attribute__((packed)) open = { 0, ADM_PATH_PLAYBACK, PORT, 0xffff, ADM_TOPOLOGY_NONE, 2, ADM_BITS, RATE,
+	} __attribute__((packed)) open = { 0, ADM_PATH_PLAYBACK, ACTIVE_PORT, 0xffff, ADM_TOPOLOGY_NONE, 2, ADM_BITS, RATE,
 		                           { PCM_CHANNEL_FL, PCM_CHANNEL_FR } };
 	struct {
 		uint32_t matrix, sessions;
@@ -908,7 +1009,7 @@ stream_on(void)
 	mapped = true;
 	map_handle = answer.words[0];
 	say("sound: our %u KB at %#llx are the DSP's handle %#x\n", BUFFER_BYTES / 1024, buffer_address, map_handle);
-	if (!command("a device path to the port: playback, no processing, 2 channels of 24 bits at 48 kHz", APR_SVC_ADM, PORT,
+	if (!command("a device path to the port: playback, no processing, 2 channels of 24 bits at 48 kHz", APR_SVC_ADM, ACTIVE_PORT,
 	    ADM_CMD_DEVICE_OPEN_V5, &open, sizeof(open), ADM_CMDRSP_DEVICE_OPEN_V5, &answer)) {
 		return false;
 	}
@@ -1411,9 +1512,9 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		    "the port and a stream with a test tone, the amplifiers off" :
 		    "the port, a stream with a test tone, and the amplifiers", seconds);
 	}
-	if (level >= 3 && !is_blair()) {
+	if (level >= 3) {
 		acf = hakios_adsp_fw_file("aw882xx_acf.bin", &acf_size);
-		if (acf == NULL) {
+		if (acf == NULL && !is_blair()) {
 			say("sound: no /fw/aw882xx_acf.bin: put the phone's /vendor/etc/aw882xx_acf.bin into fw-audio/ and run SYSTEM=1 "
 			    "userland/build.sh\n");
 			goto out;
@@ -1429,10 +1530,9 @@ sound_thread(__unused void *parameter, __unused wait_result_t result)
 		ok = false;
 		hakios_adsp_apr_events(events);
 	}
-	if (!is_blair()) {
-		announce("the TDM pins (GPIO 97 to 100) to the interface, as Android's active state has them");
-		pins_on();
-	}
+	announce(is_blair() ? "the LPI SEC_MI2S pins (LPI GPIO 10..12) to active state" :
+	    "the TDM pins (GPIO 97 to 100) to the interface, as Android's active state has them");
+	pins_on();
 	if (!afe_on()) {
 		goto out;
 	}

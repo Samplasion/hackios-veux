@@ -1210,7 +1210,7 @@ static bool step_firmware(void) {
   const uint8_t *header;
   uint64_t size = 0, files = 0;
   uint32_t count, hashes = 0, lowest = ~0u, highest = 0, base_paddr = ~0u;
-  uint32_t adsp_mem_size = is_blair() ? 0x02000000u : ADSP_MEMORY_SIZE;
+  uint32_t adsp_mem_size = is_blair() ? 0x02c00000u : ADSP_MEMORY_SIZE;
   uint8_t first[4] = {0};
 
   announce("find the audio DSP's image in the small image or on the root, and "
@@ -1660,7 +1660,7 @@ static bool step_image(void) {
   volatile uint8_t *dsp_memory8;
   uint64_t written = 0, cleared = 0, wrong = 0;
 
-  uint32_t adsp_mem_size = is_blair() ? 0x02000000u : ADSP_MEMORY_SIZE;
+  uint32_t adsp_mem_size = is_blair() ? 0x02c00000u : ADSP_MEMORY_SIZE;
 
   if (image.segments == 0) {
     return false;
@@ -2128,6 +2128,8 @@ struct glink_channel {
   struct glink_packet *first, *last; /* received, in order */
 };
 
+static bool use_gpr;
+
 static LCK_MTX_DECLARE(glink_lock, &adsp_lock_group);
 static struct {
   uint32_t descriptor, ours, ours_size, theirs, theirs_size;
@@ -2421,6 +2423,13 @@ static void glink_pump(void) {
       channel = NULL;
       for (unsigned c = 0; c < CHANNELS; c++) {
         if (strcmp(name, glink.channel[c].name) == 0) {
+          channel = &glink.channel[c];
+        } else if (c == CHANNEL_APR && is_blair() &&
+                   (strcmp(name, "apr_audio_svc") == 0 ||
+                    strcmp(name, "adsp_apps") == 0)) {
+          glink.channel[c].name =
+              strcmp(name, "adsp_apps") == 0 ? "adsp_apps" : "apr_audio_svc";
+          use_gpr = strcmp(name, "adsp_apps") == 0;
           channel = &glink.channel[c];
         }
       }
@@ -3219,7 +3228,7 @@ static void apr_input(const uint8_t *data, uint32_t length) {
   struct apr_header header;
   uint32_t header_length, payload;
 
-  if (is_blair()) {
+  if (use_gpr) {
     gpr_input(data, length);
     return;
   }
@@ -4243,7 +4252,7 @@ static bool step_apr(void) {
         step, glink.channel[CHANNEL_APR].name);
     return false;
   }
-  if (is_blair()) {
+  if (use_gpr) {
     static const uint32_t targets[] = {
         GPR_APM_MODULE_IID, GPR_SPF_CORE_MODULE_IID, GPR_PRM_MODULE_IID};
 
@@ -4456,7 +4465,8 @@ void hakios_adsp_init(void) {
   if (is_blair()) {
     ipcc.phys = 0x00208000;
     smem_lock.phys = 0x00343000;
-    glink.channel[CHANNEL_APR].name = "adsp_apps";
+    glink.channel[CHANNEL_APR].name = "apr_audio_svc";
+    use_gpr = false;
     if (kmem_alloc_contig(kernel_map, &frpc_early_page, PAGE_SIZE, PAGE_MASK,
                           (ppnum_t)(0xffffffffULL >> PAGE_SHIFT), 0,
                           KMA_KOBJECT | KMA_ZERO | KMA_DATA,
