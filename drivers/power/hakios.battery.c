@@ -489,7 +489,7 @@ bq25890_read8(uint8_t reg, uint8_t *out)
  * waits 8 s before it, long enough for the computer to fetch the log: the last one said is then the one that hangs.
  */
 static bool veux_chg_slow;
-static uint32_t veux_chg_at = 10;       /* boot-arg battery_at=N: seconds after this driver's start to go to the charger */
+static uint32_t veux_chg_at = 40;       /* boot-arg battery_at=N: seconds after this driver's start to go to the charger */
 static uint32_t chg_cfg[2], chg_io[2];
 
 static void
