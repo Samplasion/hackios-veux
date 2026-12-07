@@ -502,16 +502,30 @@ linuxkpi_ieee80211_free_txskb(struct ieee80211_hw *hw, struct sk_buff *skb, int 
 	dev_kfree_skb_any(skb);
 }
 
+static void
+link_lost(struct ieee80211_vif *vif, const char *why)
+{
+	struct lx_radio *radio = the_radio;
+
+	lx_tell("lx: the driver reports %s\n", why);
+	if (radio != NULL && radio->vif == vif && radio->joined) {
+		radio->joined = false;
+		radio->last_error = ETIMEDOUT;
+		lx_os_net_link(0);
+		lx_os_station_lost(ETIMEDOUT);
+	}
+}
+
 void
 linuxkpi_ieee80211_beacon_loss(struct ieee80211_vif *vif)
 {
-	printf("lx: the driver reports beacons lost\n");
+	link_lost(vif, "beacons lost");
 }
 
 void
 linuxkpi_ieee80211_connection_loss(struct ieee80211_vif *vif)
 {
-	printf("lx: the driver reports the connection lost\n");
+	link_lost(vif, "the connection lost");
 }
 
 /* (the driver's recovery after its firmware has died, which nothing here goes through) */
@@ -927,6 +941,13 @@ linuxkpi_ieee80211_rx(struct ieee80211_hw *hw, struct sk_buff *skb, struct ieee8
 	const struct ieee80211_rx_status *status = IEEE80211_SKB_RXCB(skb);
 
 	radio->frames++;
+	if (radio->joined && !(status->flag & RX_FLAG_NO_SIGNAL_VAL) &&
+	    status->signal < 0 && status->signal > -120 &&
+	    ((status->flag & RX_FLAG_8023) || (skb->len >= 24 && (skb->data[0] & 0x0c) == 0x08))) {
+		int cur = radio->signal;
+		radio->signal = (cur < -120 || cur >= 0) ? (int8_t)status->signal :
+		    (int8_t)((cur * 3 + (int)status->signal) / 4);
+	}
 	if (status->flag & RX_FLAG_8023) {
 		ethernet_received(radio, skb);
 	} else if (skb->len >= 36 && (skb->data[0] == 0x80 || skb->data[0] == 0x50)) {	/* a beacon, an answer to a probe */

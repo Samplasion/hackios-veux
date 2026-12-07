@@ -489,6 +489,7 @@ bq25890_read8(uint8_t reg, uint8_t *out)
  * waits 8 s before it, long enough for the computer to fetch the log: the last one said is then the one that hangs.
  */
 static bool veux_chg_slow;
+static uint32_t veux_chg_at = 10;       /* boot-arg battery_at=N: seconds after this driver's start to go to the charger */
 static uint32_t chg_cfg[2], chg_io[2];
 
 static void
@@ -587,6 +588,10 @@ static void
 veux_battery_thread(__unused void *parameter, __unused wait_result_t result)
 {
 	int last_external = -1, last_status = -1;
+	uint64_t chg_from;
+
+	nanoseconds_to_absolutetime(veux_chg_at * NSEC_PER_SEC, &chg_from);
+	chg_from += mach_absolute_time();
 
 	/* Wait for IOKit and boot logging to come up before probing I2C. */
 	delay_for_interval(3000, NSEC_PER_MSEC);
@@ -618,7 +623,7 @@ veux_battery_thread(__unused void *parameter, __unused wait_result_t result)
 		(void)bq27z561_value(0x12, 500, 10000, 5, &full_mah);
 		(void)bq27z561_value(0x3c, 500, 10000, 0, &design_mah);
 		(void)bq27z561_value(0x2a, 0, 10000, 0, &cycles);
-		if (veux_use_chg && tick == 8) {
+		if (veux_use_chg && !chg_answers && mach_absolute_time() >= chg_from) {
 			veux_use_chg = chg_answers = chg_steps();
 		}
 		if (chg_answers) {
@@ -671,7 +676,25 @@ veux_battery_thread(__unused void *parameter, __unused wait_result_t result)
 			last_external = (int)external;
 			last_status = status;
 		}
-		delay_for_interval(5000, NSEC_PER_MSEC);
+		/*
+		 * The gauge every 5 s, the charger's status twice a second: a cable put in or pulled out, or a charge that begins or
+		 * ends, is told at once and not up to 5 s later. (One look is two short reads, some 3 ms of one core.)
+		 */
+		for (unsigned look = 0; look < 10; look++) {
+			uint8_t now = chg_r0b;
+
+			delay_for_interval(500, NSEC_PER_MSEC);
+			if (chg_answers) {
+				chg_bus_take();
+				(void)bq25890_read8(0x0b, &now);
+				chg_bus_back();
+				if (((now ^ chg_r0b) & 0xfcu) != 0) {
+					break;
+				}
+			} else if (veux_use_chg && mach_absolute_time() >= chg_from) {
+				break;
+			}
+		}
 	}
 }
 
@@ -687,6 +710,7 @@ hakios_battery_init(void)
 	if (enabled >= 2 && enabled <= 4) {
 		veux_use_chg = enabled >= 3;
 		veux_chg_slow = enabled == 4;
+		PE_parse_boot_argn("battery_at", &veux_chg_at, sizeof(veux_chg_at));
 		veux_tlmm = ml_io_map(VEUX_TLMM_PHYS, VEUX_TLMM_SIZE);
 		if (veux_tlmm == 0) {
 			veux_say("battery: failed to map TLMM 0x%lx\n", VEUX_TLMM_PHYS);
