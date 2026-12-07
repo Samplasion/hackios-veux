@@ -484,7 +484,7 @@ bus_give_back(void)
 
 /* `count' 8-bit registers from `reg' on (the chip's address counts up, but for its RAM data port) */
 static bool
-regs_read(uint8_t reg, uint8_t *values, unsigned count)
+regs_read_once(uint8_t reg, uint8_t *values, unsigned count)
 {
 	bool answered;
 
@@ -506,7 +506,7 @@ regs_read(uint8_t reg, uint8_t *values, unsigned count)
 }
 
 static bool
-regs_write(uint8_t reg, const uint8_t *values, unsigned count)
+regs_write_once(uint8_t reg, const uint8_t *values, unsigned count)
 {
 	bool answered;
 
@@ -521,6 +521,39 @@ regs_write(uint8_t reg, const uint8_t *values, unsigned count)
 	i2c_stop();
 	bus_give_back();
 	return answered;
+}
+
+/*
+ * veux's AW8624 is asked again, up to three times: one transfer in hundreds is not acknowledged (the clock is this thread's, and
+ * the gauge is on the same two wires), and a motor was given up on for the rest of the run over one read (2026-12-07,
+ * logs/122953-run.log). Its registers can be read and written twice without harm.
+ */
+static bool
+regs_read(uint8_t reg, uint8_t *values, unsigned count)
+{
+	for (unsigned tries = 0; tries < (is_aw8624 ? 4 : 1); tries++) {
+		if (tries != 0) {
+			spin_us(200);
+		}
+		if (regs_read_once(reg, values, count)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool
+regs_write(uint8_t reg, const uint8_t *values, unsigned count)
+{
+	for (unsigned tries = 0; tries < (is_aw8624 ? 4 : 1); tries++) {
+		if (tries != 0) {
+			spin_us(200);
+		}
+		if (regs_write_once(reg, values, count)) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /* ---- the chip -------------------------------------------------------------------------------------- */

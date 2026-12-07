@@ -1194,6 +1194,18 @@ static volatile uint32_t ring_head, ring_tail;  /* frames: written by the sink, 
 static volatile uint64_t last_sound_us;         /* when the latest write that was not silence came */
 static volatile bool feeder_runs, watcher_runs;
 static uint64_t fed_frames, silent_frames, darwin_frames;
+/*
+ * A cushion before a sound is begun. Darwin writes pieces of one size (1024 frames, 4096, ...), the DSP takes periods of another
+ * (960), and with the ring drained from its first piece on the two ran out of step once, some 0.8 s into every sound: the rest of
+ * a period was silence, a small gap (the user, 2026-12-07). So the feeder waits for the largest piece lately written and a period
+ * more, and after it has run dry it waits again. A sound shorter than that begins when no more of it comes.
+ */
+static volatile uint32_t piece_most = 1024;     /* frames: the largest piece; its parts come within 2 ms of each other */
+static uint32_t piece_now;
+static volatile uint64_t last_write_us;
+static bool flowing;                            /* the feeder takes from the ring */
+static uint64_t dry_at_us;
+static uint32_t gaps;                           /* times it ran dry with more of the same sound coming */
 static volatile uint32_t darwin_peak;              /* the largest sample since the amplifiers last started */
 
 /* From the writer's thread, under hakios.audio.c's lock: never waits. */
@@ -1201,8 +1213,17 @@ static uint32_t
 darwin_sink(const int16_t *frames, uint32_t count)
 {
 	uint32_t head = ring_head, room = RING_FRAMES - (head - ring_tail), taken = count < room ? count : room;
+	uint64_t now = now_us();
 	bool sound = false;
 
+	piece_now = now - last_write_us < 2000 ? piece_now + count : count;
+	if (now - last_write_us > 1000000) {
+		piece_most = 1024;
+	}
+	if (piece_now > piece_most && piece_now <= 8192) {
+		piece_most = piece_now;
+	}
+	last_write_us = now;
 	for (uint32_t i = 0; i < taken; i++) {
 		int16_t left = frames[2 * i], right = frames[2 * i + 1];
 		uint32_t l = left < 0 ? (uint32_t)-(int32_t)left : (uint32_t)left, r = right < 0 ? (uint32_t)-(int32_t)right : (uint32_t)right;
@@ -1262,6 +1283,21 @@ period_fill_darwin(unsigned period)
 	int16_t *samples = (int16_t *)(buffer + 4096 * period);
 	uint32_t tail = ring_tail, available = ring_head - tail, n = available < PERIOD_FRAMES ? available : PERIOD_FRAMES;
 
+	if (!flowing && available != 0) {
+		uint64_t now = now_us();
+
+		if (available >= piece_most + PERIOD_FRAMES || now - last_write_us > 100000) {
+			flowing = true;
+			if (dry_at_us != 0 && now - dry_at_us < 300000) {
+				gaps++;
+			}
+		} else {
+			n = 0;
+		}
+	} else if (flowing && n < PERIOD_FRAMES) {
+		flowing = false;
+		dry_at_us = now_us();
+	}
 	OSMemoryBarrier();
 	for (uint32_t i = 0; i < n; i++) {
 		samples[2 * i] = ring[2 * ((tail + i) % RING_FRAMES)];
@@ -1324,8 +1360,8 @@ feeder_thread(__unused void *parameter, __unused wait_result_t result)
 		sleep_ms(2);
 	}
 	say("sound: the feeder stops: %u periods written (%u could not be sent), %u given back (%u with an error), %u underflows; "
-	    "from Darwin %llu frames came, %llu went to the DSP, %llu of silence filled in\n", sent, failed, written_done, write_errors,
-	    underflows, darwin_frames, fed_frames, silent_frames);
+	    "from Darwin %llu frames came (in pieces of up to %u), %llu went to the DSP, %llu of silence filled in, %u gaps in a sound\n",
+	    sent, failed, written_done, write_errors, underflows, darwin_frames, piece_most, fed_frames, silent_frames, gaps);
 	feeder_runs = false;
 	thread_terminate(current_thread());
 }
@@ -1625,12 +1661,13 @@ hakios_sound_dsp_up(void)
 		level = 4;
 	}
 	PE_parse_boot_argn("sound_secs", &seconds, sizeof(seconds));
+	if (is_blair()) {
+		below = 120;    /* the loudest: 15 dB under Android's level (heard clean, 2026-12-07); sound_below=N for another */
+		gain = 0;       /* what Darwin plays here comes at up to 94 % of full scale already (logs/122615-run.log): none to make up */
+	}
 	PE_parse_boot_argn("sound_below", &below, sizeof(below));
 	PE_parse_boot_argn("sound_pause", &pause_ms, sizeof(pause_ms));
 	PE_parse_boot_argn("sound_guard_as", &guard_as, sizeof(guard_as));
-	if (is_blair()) {
-		gain = 0;       /* what Darwin plays here comes at up to 94 % of full scale already (logs/122615-run.log): none to make up */
-	}
 	PE_parse_boot_argn("sound_gain", &gain, sizeof(gain));
 	if (gain > HAKIOS_GUARD_MAX_GAIN) {
 		gain = HAKIOS_GUARD_MAX_GAIN;
