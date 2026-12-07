@@ -622,6 +622,7 @@ amplifier_name(uint16_t id)
 #define AW_SYSINTM              0x03
 #define AW_SYSCTRL              0x04
 #define AW_SYSCTRL2             0x05            /* [9:0] the volume, attenuation: [9:6] 6 dB steps, [5:0] eighths of a dB */
+#define AW_I2SCTRL1             0x06            /* [3:0] the sample rate: 8 is 48 kHz, 9 is 96 kHz */
 #define AW_I2SCTRL3             0x08
 #define AW_VBAT                 0x21            /* [9:0] the battery's voltage as the amplifier sees it: x 6025 / 1023 mV */
 #define AW_TEMP                 0x22            /* [9:0] the amplifier's temperature, degrees Celsius, two's complement */
@@ -1182,6 +1183,14 @@ hakios_speaker_prepare(const uint8_t *acf, uint64_t size)
 					}
 					value = (uint16_t)((value & ~(SYSCTRL_PWDN | SYSCTRL_AMPPD | SYSCTRL_HMUTE)) |
 					    (now & (SYSCTRL_PWDN | SYSCTRL_AMPPD | SYSCTRL_HMUTE)) | SYSCTRL_ULS_HMUTE);
+					break;
+				case AW_I2SCTRL1:
+					/*
+					 * veux's profile is for Android's port, which runs at 96 kHz (mixer_paths: SEC_MI2S_RX SampleRate KHZ_96); ours
+					 * runs at 48. Left at 96 the PLL locks all the same and everything crackles (the user, 2026-12-07,
+					 * logs/122615-run.log). Linux's driver sets it from the stream's rate too (aw88261_hw_params).
+					 */
+					value = (uint16_t)((value & ~0xfu) | 8u);
 					break;
 				case AW_I2SCTRL3:
 					value &= (uint16_t)~I2SCTRL3_TXEN;

@@ -1628,6 +1628,9 @@ hakios_sound_dsp_up(void)
 	PE_parse_boot_argn("sound_below", &below, sizeof(below));
 	PE_parse_boot_argn("sound_pause", &pause_ms, sizeof(pause_ms));
 	PE_parse_boot_argn("sound_guard_as", &guard_as, sizeof(guard_as));
+	if (is_blair()) {
+		gain = 0;       /* what Darwin plays here comes at up to 94 % of full scale already (logs/122615-run.log): none to make up */
+	}
 	PE_parse_boot_argn("sound_gain", &gain, sizeof(gain));
 	if (gain > HAKIOS_GUARD_MAX_GAIN) {
 		gain = HAKIOS_GUARD_MAX_GAIN;
