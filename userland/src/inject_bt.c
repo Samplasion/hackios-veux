@@ -192,7 +192,11 @@ os_log_watched(const char *format, const uint8_t *buf, uint32_t size)
 	    strstr(format, "eady") != NULL || strstr(format, "ransport") != NULL || strstr(format, "tack") != NULL ||
 	    strstr(format, "hipset") != NULL || strstr(format, "ailed") != NULL || strstr(format, "No bluetooth") != NULL ||
 	    strstr(format, "ddress") != NULL || strstr(format, "air") != NULL || strstr(format, "eychain") != NULL ||
-	    strstr(format, "HID") != NULL || strstr(format, "onnect") != NULL || strstr(format, "ond") != NULL;
+	    strstr(format, "HID") != NULL || strstr(format, "onnect") != NULL || strstr(format, "ond") != NULL ||
+	    /* (sound: AirPods that fall silent, veux, run 191032) */
+	    strstr(format, "udio") != NULL || strstr(format, "A2DP") != NULL || strstr(format, "AVDTP") != NULL || strstr(format, "odec") != NULL ||
+	    strstr(format, "tream") != NULL || strstr(format, "itrate") != NULL || strstr(format, "itRate") != NULL || strstr(format, "atency") != NULL ||
+	    strstr(format, "lush") != NULL || strstr(format, "uspend") != NULL;
 	/* (the 6T, runs 89-92: these, many times a second, used up bt_lines before anything was paired) */
 	bool noise = strstr(format, "decryptProximityPairingPayload") != NULL || strstr(format, "statedump") != NULL ||
 	    strstr(format, "getDeviceEncryptionKey") != NULL || strstr(format, "Unable to locate device address") != NULL ||

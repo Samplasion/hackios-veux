@@ -652,8 +652,6 @@ TEST(a_texture_dispatch_that_does_not_fit_is_refused_before_anything_reaches_the
     // a sampler the kernel names with nothing at its index
     CHECK(has(refused(r, texSampleLike(), bind({Binding{out.get(), 0}}, {rgba.get()})), "tex_sample_gid: no sampler bound at index 0"));
     CHECK(has(refused(r, texSampleLike(), bind({Binding{out.get(), 0}}, {rgba.get()}, {nullptr})), "tex_sample_gid: no sampler bound at index 0"));
-    // ... and its buffer, as before
-    CHECK(has(refused(r, texSampleLike(), bind({}, {rgba.get()}, {&s})), "tex_sample_gid: no buffer bound at index 0"));
     // the kernel's own counts: NSAMP's 5 bits, UBO descriptors nobody binds, indices past the tables
     {
         Kernel k = texFillLike();

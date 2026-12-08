@@ -969,6 +969,8 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         {0x4c303038u, 1},   // 'L008'
         {0x41303038u, 1},   // 'A008': alpha alone (the Earth poster's mask, drawn as R8Unorm)
         {0x4c303068u, 2},   // 'L00h': one half
+        {0x31433068u, 2},   // '1C0h': one half too (CoreImage's masks for the photo poster)
+        {0x32433038u, 2},   // '2C08': two bytes
         {0x4c303066u, 4},   // 'L00f': one float
         {0x32433068u, 4},   // '2C0h': two halves
         {0x32433066u, 8},   // '2C0f': two floats

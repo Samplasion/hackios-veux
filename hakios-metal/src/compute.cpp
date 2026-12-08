@@ -246,6 +246,14 @@ bool encodeAny(pm4::Stream& stream, const Kernel& k, const uint32_t groups[3], u
         if (k.numBufs != 0 || slot < k.numSsbos) {
             // a text kernel's @buf, or a device buffer (an SSBO) of an AIR kernel: Metal's [[buffer(slot)]]
             uint64_t address = 0, bytes = 0;
+            if (k.numBufs == 0 && (slot >= buffers.size() || buffers[slot].buffer == nullptr)) {
+                // an AIR kernel's device buffer left unbound: one a function constant or a branch keeps it from reading
+                // (MPS's depthwise_convolution_3x3_no_stride_no_dilation_no_multiplier, its buffer 1). The hole
+                // descriptor, as for an image slot below: a load reads 0, a store past its one element goes nowhere.
+                d = bufferIbo(table + kTableHoleAt, 1);
+                memcpy(tableCpu + kTableIbosAt + 64 * slot, d.dword, sizeof d.dword);
+                continue;
+            }
             if (!bound(slot, &address, &bytes)) {
                 return false;
             }

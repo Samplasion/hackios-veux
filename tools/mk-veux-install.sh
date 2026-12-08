@@ -20,7 +20,7 @@ for f in hakios-kernel xnuloader/loader.efi userland/root.apfs userland/flashboo
 done
 # The window server: OpenGL ES, or with METAL=1 hakios-metal, which on veux is slower and draws some things wrong (docs/veux.md,
 # Order step 6). Without metal=1 the plug-in is there and nothing names it.
-metal=; [ "${METAL:-0}" = 1 ] && metal="metal=1 ca_metallib=sim gpu_scanout_gate=2 anim_max=1"
+metal=; [ "${METAL:-0}" = 1 ] && metal="metal=1 metal_all=1 ca_metallib=sim gpu_scanout_gate=2 anim_max=1"
 # Bluetooth, BT=1 (userland/build.sh with BT=1 too, and the firmware in fw-bt): after the Wi-Fi's start, whose supplies it uses
 bt=; [ "${BT:-0}" = 1 ] && bt="bt=4 bt_after=40 bt_mac=${BT_MAC:-02:11:22:33:44:55}"
 # no loader_return_after: the kernel keeps the phone; no epoch=: the clock is what the phone's RTC says

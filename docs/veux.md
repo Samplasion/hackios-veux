@@ -14,7 +14,7 @@
 | Haptics | taps and vibrations (`haptic=15`), from `boot_b` in normal use with sound on (the user, 2026-12-08) |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
-| Bluetooth | on, with the Wi-Fi: pairing, typing and media keys with an Apple keyboard; mice and sound not tried |
+| Bluetooth | on, with the Wi-Fi: pairing, typing and media keys with an Apple keyboard; AirPods play, then fall silent; mice not tried |
 | Cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
 ## Hardware
@@ -409,7 +409,8 @@ Differences that need porting work:
             Control Center slider dims/brightens OLED panel cleanly in hardware with 0 errors (`int 0x10001`), keeping
             100% zero-copy `fb_scanout` active at all brightness levels (`229/229` and `236/236` scanned, 45–47 fps peak,
             20–65 us/frame in display driver, 0 underruns, 0 late flushes). Note: `metal_all=1` tested in `102513-run.log`
-            still aborts `SpringBoard` and `mediaserverd` on AGX-only `.pipelinelib` archives, so it stays off by default.
+            still aborts `SpringBoard` and `mediaserverd` on AGX-only `.pipelinelib` archives. (That run's root was the RAM image, from
+            which `select-system.py` leaves every `.metallib` out; on Apple's whole volume it works, see **Metal in every process**.)
    - The USB loader's screen is black (user). Restarting a loader that has run 7 cores (`fb reboot`)
      twice left the phone off USB with a black screen; power + volume down, then `set_active b`, works.
    - HakiOS's `BootShim.S` copies the payload only `#ifdef PAYLOAD_BASE`, and `BootShim/Makefile` does
@@ -610,6 +611,19 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      - Any fastboot command within the loader's 10 s cancels the automatic start, a `getvar` too. Start it with
        `fastboot oem run`, or leave the phone alone.
      - A standalone boot leaves no log on the computer. To see one fail, repeat its arguments with `./xl run`.
+   - **Metal in every process** (`metal_all=1`, 2026-12-08; `METAL=1 tools/mk-veux-install.sh` sets it). On the flash root, where Apple's
+     `.metallib` files with their AIR are, SpringBoard, `mediaserverd`, Safari, Photos, Music and the posters take the device and stay
+     up (`190103`, `194804`). By the user's report it fixes the lock screen's player (`MediaRemoteUI` trapped without a device:
+     `MediaCoreUI.MetalContext.shared`) and Safari's Add to Home Screen.
+     - A `420f` photo's planes as textures (R8Unorm, RG8Unorm, R32Uint) go through a copy of the plane's rows; `1C0h` and `2C08`
+       surfaces are read; a device buffer an AIR kernel leaves unbound reads as 0. The photo poster's editor then shows the picture
+       (it was green). Not yet: its Two-tone and Watercolor styles, and the saved wallpaper is black (`194804`: a `2C08` surface of
+       1024x1 the kernel gives no buffer for, and a texture without shader-read usage in `SBRendererService`). The host tests of
+       `hakios-metal` were not run for this: they need a Mesa tree for the host that is not here.
+     - `PosterBoard` got SIGBUS on the first page of a picture it mapped right after writing it; it reads the file now
+       (`inject_app.c`). Why the mapping fails is not known. The poster switcher is still black, with no crash.
+     - Screen recording fails in the capture (`replayd`: `didFailWithStatus -12070`), before any encoder.
+     - Weather opens and shows the city and "--". `locationd` is not run, and `weatherd` is never started.
    - **Bluetooth**: pairs, and an Apple keyboard types (2026-12-08); no sound yet. `drivers/bluetooth/hakios.bt3990.c` and its companions are the OnePlus 6T's
      (kiwiiiii-eth/hakios-xnu-kernel, `fajita`, `0fc680f`; its README reports AirPods and keyboards on the same kind of chip), with
      veux's serial engine 1 (`0x4a84000`), clocks, GPIO61 to 64 and pm6125 supplies (the file's head has the sources).
@@ -624,8 +638,14 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        was posted, and works in the image installed after it (`b4610982`); why is not known. Next and previous did nothing with
        YouTube, which may have no track to go to: not tried with a list of songs. Fn with left or right posts Home and End:
        nothing seen. Mice: only the decoder's tests.
+     - Control Center's button takes `BluetoothManager` once, when SpringBoard starts: the registry's `bluetooth` is there from the
+       start now, without an address until the controller runs (by the user's report the button works).
+     - AirPods Pro play, fall behind and go silent. `bt_stat=1` (`194804`): nothing is lost, the link keeps up, and at the silence
+       the packets get small, as encoded silence is. `mediaserverd` reports 259 overloads in 80 s of sound ("the driver taking too
+       long", "HAL client proc exceeding io cycle budget"): its audio thread is late. Why is not known.
+     - AirDrop needs AWDL (`awdl0`, `wifip2pd`), which nothing here provides.
      - Sound: Apple's `BTAudioHALPlugin.driver`, out of the IPSW, is in the small image's `/hal` with `BT=1`, as in that port. It
-       does no harm to the phone's speakers; no headphones tried yet.
+       does no harm to the phone's speakers.
      - Another way in, should this one fail: `BT_HCI_TRANSPORT=VIRT:VIRT:PATH` makes `bluetoothd` speak H4 over `PATH-in` and `PATH-out`.
      - `hakios.mpss.c` sends its supplies' voltages under the key `uV`; `hakios_rpm_vote_ldo()` and Linux use `uv`. Likely ignored. Not changed.
      - Runs of 2026-12-08: the chip answers with ROM 0x201, SoC 0x40020150 (165022), which Android's Bluetooth service calls

@@ -606,6 +606,47 @@ watch(const char *name, const char *selector, IMP ours, void *theirs)
 	}
 }
 
+/*
+ * PosterBoard keeps the pictures of its posters in files and reads each back through a mapping of the file, whose first
+ * page gave SIGBUS on the data volume (ATX pictures before, a PNG in run 190103, as the poster switcher opened). The file
+ * is read into memory here instead. Why the mapping fails is the kernel's, and not known yet.
+ */
+static id (*original_create_image)(id self, SEL cmd, id *error);
+
+static id
+create_image(id self, SEL cmd, id *error)
+{
+	id url = ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("url"));
+	id data = ((id (*)(Class, SEL, id, unsigned long, id *))objc_msgSend)(objc_getClass("NSData"),
+	    sel_registerName("dataWithContentsOfURL:options:error:"), url, 0, NULL);
+	id image = data == NULL ? NULL : ((id (*)(Class, SEL, id))objc_msgSend)(objc_getClass("UIImage"), sel_registerName("imageWithData:"), data);
+
+	return image != NULL ? image : original_create_image(self, cmd, error);
+}
+
+/*
+ * MediaRemoteUI draws the player on the lock screen, and in a scene of its own the blurred picture behind it. That one is
+ * Metal's: CoverSheetBackgroundView takes MediaCoreUI's MetalContext.shared and traps when there is none, the program goes,
+ * the player with it, and the lock screen starts it again ("Loading..."). Our Metal plug-in shows its device to the window
+ * server alone (HakiosMetalCA.m), so there is none. Without a device the scene is left empty: no view, no trap.
+ */
+static void (*original_backdrop_connect)(id self, SEL cmd, id scene, id session, id options);
+
+static void
+backdrop_connect(id self, SEL cmd, id scene, id session, id options)
+{
+	static const char none[] = "hakios: MediaRemoteUI: no Metal device: the picture behind the player is left out\n";
+	id (*create)(void) = (id (*)(void))dlsym(RTLD_DEFAULT, "MTLCreateSystemDefaultDevice");
+	id device = create != NULL ? create() : NULL;
+
+	if (device == NULL) {
+		say(none, sizeof(none) - 1);
+		return;
+	}
+	((void (*)(id, SEL))objc_msgSend)(device, sel_registerName("release"));
+	original_backdrop_connect(self, cmd, scene, session, options);
+}
+
 __attribute__((constructor))
 static void
 hakios_app_init(void)
@@ -668,6 +709,11 @@ hakios_app_init(void)
 		if (atx != NULL && class_getClassMethod(format, sel_registerName("png")) != NULL) {
 			method_setImplementation(atx, (IMP)poster_picture_format);
 		}
+		watch("PBUIImageEncoder", "createUIImageWithError:", (IMP)create_image, &original_create_image);
+	}
+	if (strcmp(name, "MediaRemoteUI") == 0) {
+		watch("_TtC13MediaRemoteUI21BackdropSceneDelegate", "scene:willConnectToSession:options:", (IMP)backdrop_connect,
+		    &original_backdrop_connect);
 	}
 	watch("PBFGalleryViewController", "viewDidLoad", (IMP)watched_gallery_did_load, &original_gallery_did_load);
 	watch("PBFGalleryViewController", "viewWillAppear:", (IMP)watched_gallery_appear, &original_gallery_appear);

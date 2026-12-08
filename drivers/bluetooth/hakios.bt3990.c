@@ -422,7 +422,17 @@ uart_init(void)
 #define RX_RING 8192u
 static uint8_t rx_ring[RX_RING];
 static unsigned rx_head, rx_count;
-static uint32_t rx_overflow, rx_junk;
+static uint32_t rx_overflow, rx_junk, rx_resync;
+
+void hakios_bt3990_rx_counts(uint32_t *overflow, uint32_t *junk, uint32_t *resync);
+
+void
+hakios_bt3990_rx_counts(uint32_t *overflow, uint32_t *junk, uint32_t *resync)
+{
+	*overflow = rx_overflow;
+	*junk = rx_junk;
+	*resync = rx_resync;
+}
 
 static void
 rx_pump(void)
@@ -581,13 +591,17 @@ bt_receive(uint8_t *h4, unsigned room, unsigned wait_ms)
 			rx_count--;
 		}
 		n = h4_length_at(0);
-		if (n != 0 && n <= rx_count) {
-			if (n > room) {
-				say("uart: a packet of %u bytes, room for %u: dropped\n", n, room);
-				rx_head = (rx_head + n) % RX_RING;
-				rx_count -= n;
-				continue;
+		if (n > room) {
+			/* no packet of the controller's is that long (its data is 1021 bytes at most): a byte was lost and this is not
+			 * a packet's start. Waiting for it all could be for ever: the ring may not even hold it */
+			if (rx_resync++ < 16) {
+				say("uart: a packet of %u bytes, room for %u: a byte skipped\n", n, room);
 			}
+			rx_head = (rx_head + 1) % RX_RING;
+			rx_count--;
+			continue;
+		}
+		if (n != 0 && n <= rx_count) {
 			for (unsigned i = 0; i < n; i++) {
 				h4[i] = rx_ring[(rx_head + i) % RX_RING];
 			}
@@ -1170,6 +1184,24 @@ start(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
 	}
 }
 
+/*
+ * The registry's "bluetooth" from the start (level 4), without an address: Control Center's button takes BluetoothManager once,
+ * when SpringBoard starts, and that is nil for good unless the service is there. bluetoothd stays away until the address is.
+ */
+extern bool HakiosBluetoothNode(void);                  /* hakios.bluetooth.cpp */
+static thread_call_t node_call;
+
+static void
+early_node(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+{
+	uint64_t deadline;
+
+	if (!HakiosBluetoothNode()) {
+		clock_interval_to_deadline(250, NSEC_PER_MSEC, &deadline);
+		thread_call_enter_delayed(node_call, deadline);
+	}
+}
+
 __startup_func
 static void
 bt3990_init(void)
@@ -1198,6 +1230,11 @@ bt3990_init(void)
 	}
 	if (PE_parse_boot_argn("bt_baud", &value, sizeof(value))) {
 		want_baud = value;
+	}
+	if (level >= 4) {
+		node_call = thread_call_allocate(early_node, NULL);
+		clock_interval_to_deadline(1, NSEC_PER_SEC, &deadline);
+		thread_call_enter_delayed(node_call, deadline);
 	}
 	start_call = thread_call_allocate(start, NULL);
 	clock_interval_to_deadline(after_seconds, NSEC_PER_SEC, &deadline);

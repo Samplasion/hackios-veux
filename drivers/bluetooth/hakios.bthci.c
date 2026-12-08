@@ -59,7 +59,7 @@ bool hakios_bthci_start(const char *name, int (*send)(const uint8_t *, unsigned)
 
 SYSCTL_DECL(_kern_hakios);
 
-#define BTHCI_TXQ               8192u           /* what bluetoothd has written and the controller has not been given yet */
+#define BTHCI_TXQ               32768u          /* what bluetoothd has written and the controller has not been given yet */
 #define BTHCI_FRAME             4096u           /* one packet from the controller */
 #define BTHCI_ANSWER_MS         2000u           /* a command of the probe is given this long */
 
@@ -646,6 +646,71 @@ probe_command(const char *what, uint16_t opcode)
 	return false;
 }
 
+/*
+ * bt_stat=1: a line every 5 s while data flows, for sound that falls behind (AirPods, 2026-12-08: later and later, then
+ * none). The controller has 7 buffers for classic data and gives them back with Number Of Completed Packets: "owed" is
+ * what it has not given back, counted over every handle. Near 7 with "done" moving: the radio is slower than the sound;
+ * at 7 with "done" still: buffers are lost; low while "out" falls: bluetoothd itself sends less.
+ */
+static struct {
+	uint32_t on, since, out, out_bytes, done, tx_errors, dropped, tx_max_ms, queue_max;
+	int32_t owed, owed_min, owed_max;
+} stat;
+
+void hakios_bt3990_rx_counts(uint32_t *overflow, uint32_t *junk, uint32_t *resync);      /* hakios.bt3990.c */
+
+static void
+stat_out(const uint8_t *p, unsigned length, uint32_t took_ms, int error)
+{
+	stat.tx_max_ms = took_ms > stat.tx_max_ms ? took_ms : stat.tx_max_ms;
+	stat.tx_errors += error != 0;
+	if (p[0] == 0x02) {
+		stat.out++;
+		stat.out_bytes += length;
+		stat.owed++;
+		stat.owed_max = stat.owed > stat.owed_max ? stat.owed : stat.owed_max;
+	}
+}
+
+static void
+stat_in(const uint8_t *p, unsigned length)
+{
+	if (length >= 4 && p[0] == 0x04 && p[1] == 0x13) {
+		for (unsigned i = 0; i < p[3] && 4 + 4 * i + 4 <= length; i++) {
+			unsigned n = p[4 + 4 * i + 2] | (unsigned)p[4 + 4 * i + 3] << 8;
+
+			stat.done += n;
+			stat.owed -= (int32_t)n;
+		}
+		stat.owed_min = stat.owed < stat.owed_min ? stat.owed : stat.owed_min;
+	} else if (length >= 3 && p[0] == 0x04 && p[1] == 0x05) {
+		stat.owed = 0;          /* a disconnection gives back what it held */
+	}
+	/* disconnected, hardware error, flushed, mode changed, buffer overflow: each said */
+	if (stat.on && length >= 6 && p[0] == 0x04 && (p[1] == 0x05 || p[1] == 0x10 || p[1] == 0x11 || p[1] == 0x14 || p[1] == 0x1a)) {
+		say("stat: event %02x: %02x %02x %02x\n", p[1], p[3], p[4], p[5]);
+	}
+}
+
+static void
+stat_say(void)
+{
+	uint32_t now = ms_now(), overflow = 0, junk = 0, resync = 0;
+
+	if (!stat.on || now - stat.since < 5000) {
+		return;
+	}
+	if (stat.out != 0 || stat.owed != 0) {
+		hakios_bt3990_rx_counts(&overflow, &junk, &resync);
+		say("stat: %u ms: out %u packets %u bytes, done %u, owed %d (%d to %d); slowest send %u ms, errors %u, queue up to %u, dropped %u; "
+		    "rx overflow %u junk %u resync %u\n", now - stat.since, stat.out, stat.out_bytes, stat.done, stat.owed, stat.owed_min, stat.owed_max,
+		    stat.tx_max_ms, stat.tx_errors, stat.queue_max, stat.dropped, overflow, junk, resync);
+	}
+	stat.since = now;
+	stat.out = stat.out_bytes = stat.done = stat.tx_max_ms = stat.queue_max = 0;
+	stat.owed_min = stat.owed_max = stat.owed;
+}
+
 /* what is written is sent a packet at a time; what comes is given to the Skywalk channel. Never returns. */
 static void
 bridge(void)
@@ -653,15 +718,20 @@ bridge(void)
 	uint32_t pending_since = 0, errors = 0;
 	bool said_pending = false;
 
+	PE_parse_boot_argn("bt_stat", &stat.on, sizeof(stat.on));
+	stat.since = ms_now();
 	for (;;) {
 		int length;
 
+		stat_say();
 		for (;;) {
 			unsigned n, have;
 			int error;
+			uint32_t began;
 
 			lck_mtx_lock(&txq_lock);
 			have = txq_count;
+			stat.queue_max = have > stat.queue_max ? have : stat.queue_max;
 			if (have > 0 && (txq[0] < 1 || txq[0] > 5 || txq[0] == 4)) {
 				/* not a packet the host sends: the stream has lost its framing and nothing after it can be trusted */
 				say("%u bytes written begin with %02x, not an H4 packet type: all dropped\n", have, txq[0]);
@@ -691,7 +761,10 @@ bridge(void)
 				hakios_btsk_deliver(answer, a);
 				continue;
 			}
-			if ((error = chip.send(packet, n)) != 0 && errors++ < 8) {
+			began = ms_now();
+			error = chip.send(packet, n);
+			stat_out(packet, n, ms_now() - began, error);
+			if (error != 0 && errors++ < 8) {
 				say("send of %u bytes failed (%d)\n", n, error);
 			}
 		}
@@ -705,6 +778,7 @@ bridge(void)
 			dropped = txq_dropped;
 			txq_dropped = 0;
 			lck_mtx_unlock(&txq_lock);
+			stat.dropped += dropped;
 			if (dropped != 0) {
 				say("the queue was full: %u bytes from bluetoothd were dropped\n", dropped);
 			}
@@ -719,6 +793,7 @@ bridge(void)
 		}
 		length = receive(2);
 		if (length > 0) {
+			stat_in(frame, (unsigned)length);
 			length = (int)quirks(frame, (unsigned)length);
 			if (length > 0) {
 				dump("in ", frame, (unsigned)length, &said_in);
@@ -774,11 +849,6 @@ hakios_bthci_start(const char *name, int (*send)(const uint8_t *, unsigned), int
 	if (!publish) {
 		return true;
 	}
-	if (address != NULL) {
-		HakiosBluetoothAddress(address);
-	} else {
-		say("%s: no address: bluetoothd will say \"No bluetooth on this device.\"\n", name);
-	}
 	/* iOS looks for the controller in the registry ("bluetooth"): without it BluetoothManager's attach fails with 9 and Settings' switch stays grey */
 	{
 		bool node = false;
@@ -792,6 +862,12 @@ hakios_bthci_start(const char *name, int (*send)(const uint8_t *, unsigned), int
 		return false;
 	}
 	hakios_btsk_init();
+	/* the address last: it is what lets bluetoothd stay, and the service may have been there from the start (hakios.bt3990.c) */
+	if (address != NULL) {
+		HakiosBluetoothAddress(address);
+	} else {
+		say("%s: no address: bluetoothd will say \"No bluetooth on this device.\"\n", name);
+	}
 	say("%s: the bridge runs: bluetoothd may come\n", name);
 	bridge();
 	return true;
