@@ -14,7 +14,7 @@
 | Haptics | taps and vibrations (`haptic=15`), from `boot_b` in normal use with sound on (the user, 2026-12-08) |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
-| Bluetooth | on, with the Wi-Fi: pairing, typing, volume and brightness keys with an Apple keyboard; play/pause does nothing yet; mice and sound not tried |
+| Bluetooth | on, with the Wi-Fi: pairing, typing and media keys with an Apple keyboard; mice and sound not tried |
 | Cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
 ## Hardware
@@ -620,8 +620,9 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        (0x4c/0x267, classic Bluetooth): it types. What a report says is read by `userland/hid` (Rust, the crate `hidreport`): any
        keyboard layout, media keys, mice; on Apple's keyboards the F-row is what is printed on it, and Fn gives the plain keys.
        By the user's report (181411, 182236): typing, shortcuts, volume, brightness, search, Fn with backspace, and the screen's own
-       keyboard back when it disconnects. Play/pause, next and previous do nothing, though play/pause is posted: SpringBoard takes
-       them from any sender and hands them to MediaRemote, which is where to look. Fn with left or right posts Home and End:
+       keyboard back when it disconnects. Play/pause did nothing in 182236, though it
+       was posted, and works in the image installed after it (`b4610982`); why is not known. Next and previous did nothing with
+       YouTube, which may have no track to go to: not tried with a list of songs. Fn with left or right posts Home and End:
        nothing seen. Mice: only the decoder's tests.
      - Sound: Apple's `BTAudioHALPlugin.driver`, out of the IPSW, is in the small image's `/hal` with `BT=1`, as in that port. It
        does no harm to the phone's speakers; no headphones tried yet.
