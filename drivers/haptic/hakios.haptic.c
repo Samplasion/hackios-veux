@@ -526,16 +526,32 @@ regs_write_once(uint8_t reg, const uint8_t *values, unsigned count)
 }
 
 /*
- * veux's AW8624 is asked again, up to three times: one transfer in hundreds is not acknowledged (the clock is this thread's, and
+ * The gauge holds the data line low for longer than the three quick tries at times (logs/133244-run.log: not at rest three times in
+ * 3 ms, and the motor given up on over one read): after them, a millisecond between tries.
+ */
+#define AW8624_TRIES            24
+
+static void
+retry_pause(unsigned tries)
+{
+	if (tries < 4) {
+		spin_us(200);
+	} else {
+		wait_ms(1);
+	}
+}
+
+/*
+ * veux's AW8624 is asked again: one transfer in hundreds is not acknowledged (the clock is this thread's, and
  * the gauge is on the same two wires), and a motor was given up on for the rest of the run over one read (2026-12-07,
  * logs/122953-run.log). Its registers can be read and written twice without harm.
  */
 static bool
 regs_read(uint8_t reg, uint8_t *values, unsigned count)
 {
-	for (unsigned tries = 0; tries < (is_aw8624 ? 4 : 1); tries++) {
+	for (unsigned tries = 0; tries < (is_aw8624 ? AW8624_TRIES : 1); tries++) {
 		if (tries != 0) {
-			spin_us(200);
+			retry_pause(tries);
 		}
 		if (regs_read_once(reg, values, count)) {
 			return true;
@@ -547,9 +563,9 @@ regs_read(uint8_t reg, uint8_t *values, unsigned count)
 static bool
 regs_write(uint8_t reg, const uint8_t *values, unsigned count)
 {
-	for (unsigned tries = 0; tries < (is_aw8624 ? 4 : 1); tries++) {
+	for (unsigned tries = 0; tries < (is_aw8624 ? AW8624_TRIES : 1); tries++) {
 		if (tries != 0) {
-			spin_us(200);
+			retry_pause(tries);
 		}
 		if (regs_write_once(reg, values, count)) {
 			return true;
@@ -1465,7 +1481,9 @@ haptic_thread(__unused void *parameter, __unused wait_result_t result)
 				serve();
 				/*
 				 * Given up on for a transfer that went wrong (the gauge is on the same two wires): the chip, in reset since, is
-				 * started and set up again after a second. Not after a fault it reported, and not for ever.
+				 * started and set up again after a second. Not after a fault it reported, and not for ever: after ten in a row
+				 * every ten seconds, a hundred in all. One that worked for a minute before it failed is the first again:
+				 * counted over the whole run, a phone in use came to ten within minutes and then felt of nothing.
 				 */
 				for (unsigned again = 1; broken && !faulted && !leaving && again <= 100; again++) {
 					wait_ms(again < 10 ? 1000 : 10000);
@@ -1477,7 +1495,13 @@ haptic_thread(__unused void *parameter, __unused wait_result_t result)
 					wait_ms(10);
 					say("haptic: the chip is started again (%u)\n", again);
 					if (aw8624_chip_answers() && aw8624_configure()) {
+						uint64_t began = mach_absolute_time(), ns;
+
 						serve();
+						absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+						if (ns > 60 * NSEC_PER_SEC) {
+							again = 0;
+						}
 					} else if (!broken) {
 						give_up("it does not come back");
 					}
