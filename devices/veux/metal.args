@@ -1,7 +1,8 @@
 # tools/metal-run.sh's device arguments for veux (SM6375, Adreno 619): the kernel on an A78 with all cores and their
 # clocks, the GPU rail voted and the 3D core at 650 MHz from its own PLL (hakios.adreno.c gpu_rail=, gpu_mhz=), touch,
 # buttons, DPU 6.9 page flipping + VIG0 QSEED3Lite direct scanout, and A619 GMEM settings (fbReadOrdered=false via
-# metal_gmem_off=4 fixes blur corruption on Adreno 619).
+# metal_gmem_off=4 fixes blur corruption on Adreno 619). metal_gmem_draws=9999: no pass in GMEM, where the dock
+# came out as strips of itself (docs/veux.md, Order step 6).
 bootcpu=7
 cpus=8
 cpufreq=1
@@ -14,5 +15,5 @@ fb_threads=6
 fb_flip=1
 fb_scanout=1
 fb_dsi_bl=2
-metal_gmem_draws=10
+metal_gmem_draws=9999
 metal_gmem_off=4

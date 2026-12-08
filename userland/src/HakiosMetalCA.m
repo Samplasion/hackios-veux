@@ -1618,8 +1618,39 @@ hm_ca_nearest(NSString *frag)
 			if (![kind(wantIn[i]) isEqualToString:kind(haveIn[i])] && (analytic(wantIn[i]) || analytic(haveIn[i]))) {
 				same = NO;
 			}
+			/*
+			 * A colour conversion (N3O...: the image's colour space to the screen's, its numbers in a buffer laid out for
+			 * those steps) is never another one's stand-in, and one with features added (hfcx for hf) comes after the
+			 * plain sample: an application's launch picture, IxrgN3Oc3c4nlXq, was drawn with hfcx's and with
+			 * IxrgN3Oc3mtc4Xq and flashed blue, red, black and magenta (veux, logs/121822-run.log). The plain sample
+			 * leaves the conversion out: the picture's own numbers, a little less or more saturated.
+			 */
+			NSString *(^conversion)(NSString *) = ^NSString *(NSString *in) {
+				NSRange at = [in rangeOfString:@"N3O"];
+
+				return at.location == NSNotFound ? @"" : [in substringFromIndex:at.location];
+			};
+			NSString *haveConversion = conversion(haveIn[i]);
+
+			if ([haveConversion length] != 0) {
+				if (![haveConversion isEqualToString:conversion(wantIn[i])]) {
+					same = NO;
+				}
+				for (NSUInteger k = 0; k < [haveFlags length]; k++) {
+					cost += [wantFlags rangeOfString:[haveFlags substringWithRange:NSMakeRange(k, 1)]].location == NSNotFound ? 200 : 0;
+				}
+			}
 			/* (an input that does more than was asked for last: IsrcN3Oc3mtc4 is a colour matrix, not a plain sample) */
-			cost += [wantIn[i] isEqualToString:haveIn[i]] ? 0 : 100 + labs((long)[haveIn[i] length] - (long)[wantIn[i] length]);
+			NSString *wantConversion = conversion(wantIn[i]);
+
+			if ([wantConversion length] != 0 && [haveConversion length] == 0) {
+				/* left out: the same input without it, before any other (by length alone IalpCcl, the alpha, came first) */
+				NSString *bare = [wantIn[i] substringToIndex:[wantIn[i] length] - [wantConversion length]];
+
+				cost += 100 + ([haveIn[i] isEqualToString:bare] ? 0 : [kind(haveIn[i]) isEqualToString:kind(bare)] ? 20 : 400);
+			} else {
+				cost += [wantIn[i] isEqualToString:haveIn[i]] ? 0 : 100 + labs((long)[haveIn[i] length] - (long)[wantIn[i] length]);
+			}
 		}
 		if (!same) {
 			continue;

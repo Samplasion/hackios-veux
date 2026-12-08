@@ -542,7 +542,19 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      - From `boot_b` with Metal (2026-12-08, the user): starts, and sound works; **haptics do not**. Everything is slower than
        on OpenGL ES; the dock flickers; opening an application flashes cyan, red, yellow and magenta for about 2 s; a
        screenshot opened in Photos turns grey; Safari's blurred wallpaper and the preview in Settings > Wallpaper are magenta,
-       and that screen flickers; the poster switcher is still black. No cause is known yet.
+       and that screen flickers; the poster switcher is still black.
+     - Photographed since with a scripted tour (`fb_flip=0 fb_scanout=0`: the loader's screenshot reads the buffer the driver then
+       copies to), so the faults below are the drawing's, not the display's. Wi-Fi and modem were off in these runs.
+       - The colours at an application's first launch: its launch picture needs a colour conversion QuartzCore's library has no
+         exact variant for (`IxrgN3Oc3c4nlXq`), and `hm_ca_nearest` gave it other conversions (`logs/121822-run.log`,
+         `logs/122138-run.log`). It now gets the plain image. Safari, Maps and Settings opened right (`logs/123132-run.log`).
+       - The dock as strips of itself, twice in one tour (`logs/121822-run.log`): not seen in three tours without GMEM
+         (`metal_gmem_draws=9999`, now in `metal.args`). The fault in GMEM itself is not found.
+       - Slow: single passes of 150 to 250 ms on the GPU, in GMEM and without. Not solved.
+       - Not looked at: the grey screenshot in Photos, the magenta wallpaper in Safari and Settings, scanout with Metal. In Maps
+         the plus sign in "Add" was missing in the last tour.
+     - Haptics: the same installed image (OpenGL ES) started with `fastboot oem run` played 6 taps and a vibration by its log, with
+       sound on. Not felt by anybody on record, and a standalone start leaves no log.
      - So the install script leaves Metal out again (OpenGL ES); `METAL=1 tools/mk-veux-install.sh` puts it in.
      - Once a standalone start has begun, the loader did not answer `oem log` (2026-12-08). For a log of the installed kernel, start
        it with `fastboot oem run`.
