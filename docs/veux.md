@@ -5,7 +5,7 @@
 
 | Part | State |
 | --- | --- |
-| CPU, GPU, display | 7 cores with cpufreq, Adreno 619 at 650 MHz, Metal for the window server, zero-copy scanout, hardware brightness |
+| CPU, GPU, display | 7 cores with cpufreq, Adreno 619 at 650 MHz, Metal for the window server (from the phone's storage only since 2026-12-08, see step 6; not yet in `boot_b`), zero-copy scanout, hardware brightness |
 | Touch, buttons | work; contacts at the screen's edge not done (ios-sweet patch 0071) |
 | Storage, shutdown | root and data volume on `darwin`, clean power-off |
 | Wi-Fi | 2.4 and 5 GHz (VHT80), autoconnect, signal bars |
@@ -13,7 +13,7 @@
 | Speakers | iOS sound plays in runs from the computer (`sound=4`); on again in the install script, not yet tried from `boot_b` |
 | Haptics | taps and vibrations (`haptic=15`), with short dropouts when the chip is restarted after a bus error |
 | Kernel panic with speakers and haptics | cause found (8 MB for register mappings, 8480 KB needed) and fixed in RAM runs; not yet tried from `boot_b` |
-| NanoUniverse (Astronomy wallpaper) shaders | compile; 15 of 17 fragment stages drew on the GPU in a test; not integrated |
+| NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
 | Bluetooth, cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
 ## Hardware
@@ -523,13 +523,27 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        made-up inputs. `globetrotter_globe_fsh` and `classic_luna_fsh` were refused (`air_run` binds no 3D textures). The
        pixels were not compared with a reference, and the 10 vertex stages were not run.
      - `userland/src/nanouniverse_metal_test.m` (`NANOUNIVERSE=1`, `rc.jobs.nanouniverse-metal`, `metal_nanouniverse=1`) draws
-       the `classic_sprite` pair through the Metal plug-in. Its one run (2026-12-07, about 21:48) gave no answer and no log, so it says
-       nothing about the test: it had no `bootcpu=7` (the loader cannot answer without it), and it used `../ca-share`,
-       whose library lacks `luma_boost_lph`, which made backboardd abort before (`logs/194114-run.log`). Use
-       `../ca-share-sim` and `metal.args`.
+       the `classic_sprite` pair through the Metal plug-in: PASS, 256 of 256 pixels (`logs/105244-run.log`).
+     - The Earth poster (`AegirPoster`) is shown the device too with `metal_nanouniverse=1`. `rc.jobs.earth-poster` opens the
+       poster switcher with a scripted long press. It died of `CAMetalLayerInvalid`, `unsupported extended range format`
+       (`logs/110557-run.log`): it draws in `BGR10_XR_sRGB` (555), which the Adreno has not got. hakios-metal now serves 554 and
+       555 as BGRA8 and BGRA8_sRGB (standard range, 8 bits a colour). With that it lived, and linked its stars, Earth, Moon,
+       Sun, planet and post-processing pipelines (`logs/110956-run.log`).
+     - In that run its `'A008'` surface was refused as a texture. The FourCC is served since, but not exercised: in the next two
+       runs (`logs/111301-run.log`, `logs/111551-run.log`) the poster started, did not crash, and made neither the surface nor
+       a pipeline. Why is not known. hakios-metal's host tests were not run (no host build of Mesa here).
+     - `PhotosPosterProvider` still aborts, in `-[NUDevice_iOS initWithName:]` (`logs/105244-run.log`); it is not shown the device.
+   - **The window server was on OpenGL ES whenever the root was the phone's storage** (found and fixed 2026-12-08). Every log with
+     `root_apfs=ufs_darwin` from 2026-12-06 13:19 to `logs/104903-run.log` that has the window server up says `hakios-gl: an
+     OpenGL ES 3 context for CoreAnimation`, and none has a line of the Metal plug-in. The big system image has a link to the
+     plug-in in `/System/Library/Extensions`; Apple's root on `darwin` has not. `init.c` now puts the bundle there at boot (a
+     synthetic directory and bindfs; nothing is written to the volume). What was measured or judged by eye in those runs
+     was OpenGL ES, whatever this file says of them. With Metal and `modem=1 wifi=1 battery=3 adsp=1 haptic=15 sound=4`: 130 s,
+     no panic, no refused draw (`logs/111757-run.log`).
    - **Poster switcher** (uncommitted, the user's experiment in `userland/src/inject_sb.c`): the hooks that kept the lock
      screen's poster switcher and the app switcher's wallpaper overlay away now let them through. The hook is called
-     (`logs/135828-run.log`); how the switcher looks is not recorded.
+     (`logs/135828-run.log`). Not committed: the bug described at `poster_switcher_allowed()` still shows (the user, 2026-12-08;
+     seen on OpenGL ES, not judged on Metal yet).
    - Pitfalls of the installed image (2026-12-07):
      - `mk-veux-install.sh` packs whatever `userland/root.apfs` is there. A RAM build (no `FLASHBOOT=1`) or a test build
        overwrites it: rebuild with the flash line in the script's header first.
