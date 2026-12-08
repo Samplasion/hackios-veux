@@ -35,11 +35,13 @@
  *   4  and the controller given to iOS: the registry's "bluetooth", the nodes, the kernel control, the Skywalk pipe,
  *      and the bridge to bluetoothd (hakios.bthci.c); it stays on
  *
- * Boot-args: bt=N; bt_after=S (the start, this many seconds after boot: 30); bt_mac=aa:bb:cc:dd:ee:ff (the address;
+ * Boot-args: bt=N; bt_after=S (the start, this many seconds after boot: 30); bt_pause=S (wait before each step); bt_mac=aa:bb:cc:dd:ee:ff (the address;
  * else the Wi-Fi's, wifi_mac, plus one in its last byte; else the NVM's); bt_baud=N (the UART's speed once the chip is on:
  * 3200000, 3000000 or 115200; see uart_go_fast())
  *
- * Status: compiled only (2026-12-08). Not run on veux.
+ * Status (2026-12-08): level 2 works on veux without the modem and the Wi-Fi: the chip says its version (run 165022).
+ * Level 3 works with them too (172017), the supplies left alone (see bt_rails). Level 4 works without them: bluetoothd is
+ * on, scans and hears advertisements (171710).
  */
 #include <kern/clock.h>
 #include <kern/kalloc.h>
@@ -92,6 +94,21 @@ ms_now(void)
 	return (uint32_t)(ns / NSEC_PER_MSEC);
 }
 
+/*
+ * bt_pause=S: each step of level 2 is said, and done S seconds later. A step that hangs the bus takes the log's last
+ * seconds with it; with a pause longer than the host's capture interval, the last line captured names the step.
+ */
+static uint32_t pause_seconds;
+
+static void
+next_step(const char *what)
+{
+	if (pause_seconds != 0) {
+		say("step: next, in %u s: %s\n", pause_seconds, what);
+		delay_for_interval(pause_seconds, NSEC_PER_SEC);
+	}
+}
+
 /* ---- clocks: GCC ------------------------------------------------------------------------------------ */
 #define GCC_PHYS                0x01400000UL
 static vm_offset_t gcc_pll, gcc_qup, gcc_vote;   /* three pages of the GCC, not its 384 KB (run 82: kmem_alloc of 0x60000 failed, a panic) */
@@ -122,10 +139,21 @@ static const struct { uint32_t baud, hz, m, n; uint8_t index; } fast_speeds[] = 
 };
 static uint32_t s1_hz = S1_CLOCK_HZ;
 
+/*
+ * A bus clock with bit 1 set is gated by the hardware: it says "off" (bit 31) whenever nothing uses the bus, and wakes with
+ * an access. S_AHB is such a one on veux (0x8000000a with its vote in, run 164701).
+ */
+static bool
+bus_clock_ready(uint32_t cbcr)
+{
+	return !(cbcr >> 31) || (cbcr & (1u << 1));
+}
+
 static bool
 clocks_running(void)
 {
-	return !(rd(GCC_QUP0_S1_CBCR) >> 31) && !(rd(GCC_QUP0_M_AHB_CBCR) >> 31) && !(rd(GCC_QUP0_S_AHB_CBCR) >> 31);
+	return (rd(GCC_VOTE) & VOTES) == VOTES && !(rd(GCC_QUP0_S1_CBCR) >> 31) && bus_clock_ready(rd(GCC_QUP0_M_AHB_CBCR)) &&
+	    bus_clock_ready(rd(GCC_QUP0_S_AHB_CBCR));
 }
 
 static void
@@ -161,8 +189,11 @@ clocks_on(void)
 	uint32_t cfg;
 
 	say("clocks: the votes for QUP wrapper 0 and its engine 1, then engine 1 at %u Hz (GPLL0 even x %u/%u)\n", S1_CLOCK_HZ, S1_M, S1_N);
+	next_step("the clock votes");
 	wr(GCC_VOTE, rd(GCC_VOTE) | VOTES);
 	sleep_us(50);
+	say_clocks("clocks: voted");
+	next_step("engine 1's clock source");
 	s1_hz = S1_CLOCK_HZ;
 	wr(GCC_QUP0_S1_M, S1_M);
 	wr(GCC_QUP0_S1_N, ~(S1_N - S1_M) & 0xffff);
@@ -326,14 +357,17 @@ uart_cts(bool obey)
 static bool
 uart_init(void)
 {
-	uint32_t fw = rd(se + GENI_FW_REVISION_RO);
+	uint32_t fw;
 
+	next_step("the wrapper's version read");
 	{
 		uint32_t version = rd(wrapper + 4), major = version >> 28, minor = (version >> 16) & 0xfff;
 
 		oversampling = major > 2 || (major == 2 && minor >= 5) ? 16 : 32;
 		say("uart: the wrapper's version %#x (%u.%u): oversampling %u\n", version, major, minor, oversampling);
 	}
+	next_step("engine 1's registers read");
+	fw = rd(se + GENI_FW_REVISION_RO);
 	say_engine("uart");
 	if (((fw >> 8) & 0xff) != 2 || (rd(se + GENI_IF_DISABLE_RO) & 1)) {
 		say("uart: engine 1 is not a UART engine with a FIFO: no Bluetooth\n");
@@ -347,6 +381,7 @@ uart_init(void)
 	if (rx_depth < 4) {
 		rx_depth = 16;
 	}
+	next_step("engine 1's registers written");
 	wr(se + GENI_CGC_CTRL, rd(se + GENI_CGC_CTRL) | 0x7f);
 	wr(se + SE_DMA_GENERAL_CFG, rd(se + SE_DMA_GENERAL_CFG) | 0xf);
 	wr(se + GENI_OUTPUT_CTRL, 0x7f);
@@ -1002,6 +1037,14 @@ chip_setup(uint8_t bt_address[6], bool *have_address)
 /* ---- the supplies ---- */
 extern void hakios_rpm_vote_ldo(uint32_t resource_type, uint32_t resource_id, uint32_t uv, uint32_t swen, uint32_t ip);   /* hakios.adreno.c */
 
+/*
+ * bt_rails=MASK: which of the supplies below are voted (bit 0 l9, 1 l16, 2 l2, 3 s5, 4 l23). By default all of them without the
+ * Wi-Fi, and none with it (wifi=1): the modem's and the Wi-Fi's starts have the chip powered by then (SW_CTRL reads 1), and
+ * votes made beside them hang the phone (runs 163306, 164007 and, made earlier, 165442; with none, 172017, the firmware
+ * loads and the controller answers). Which of the votes does it is not known. bt_after must leave the Wi-Fi time to start.
+ */
+static uint32_t rails = 0x1f;
+
 /* The tree's bt_wcn3990 supplies, on; s5 a little above what the Wi-Fi asks (952 mV), the others as it has them. Never off. */
 static void
 supplies_on(void)
@@ -1018,6 +1061,11 @@ supplies_on(void)
 	};
 
 	for (unsigned i = 0; i < sizeof(supplies) / sizeof(supplies[0]); i++) {
+		if (!(rails & (1u << i))) {
+			say("supplies: %s left as it is (bt_rails=%#x)\n", supplies[i].what, rails);
+			continue;
+		}
+		next_step(supplies[i].what);
 		say("supplies: %s on at %u uV\n", supplies[i].what, supplies[i].uv);
 		hakios_rpm_vote_ldo(supplies[i].type, supplies[i].id, supplies[i].uv, 1, supplies[i].ma);
 	}
@@ -1026,6 +1074,7 @@ supplies_on(void)
 
 /* ---- the run ---- */
 static uint32_t level;
+
 static uint32_t after_seconds = 30;
 static thread_call_t start_call;
 
@@ -1073,7 +1122,9 @@ bt_thread(__unused void *arg, __unused wait_result_t w)
 	if (!clocks_on() || !uart_init()) {
 		goto out;
 	}
+	next_step("the pins to the engine");
 	pins_to_uart();
+	next_step("the chip on, and its version asked");
 	if (!chip_on()) {
 		chip_off();
 		goto out;
@@ -1135,6 +1186,15 @@ bt3990_init(void)
 	}
 	if (PE_parse_boot_argn("bt_after", &value, sizeof(value)) && value <= 3600) {
 		after_seconds = value;
+	}
+	if (PE_parse_boot_argn("bt_pause", &value, sizeof(value)) && value <= 60) {
+		pause_seconds = value;
+	}
+	if (PE_parse_boot_argn("wifi", &value, sizeof(value)) && value != 0) {
+		rails = 0;
+	}
+	if (PE_parse_boot_argn("bt_rails", &value, sizeof(value))) {
+		rails = value;
 	}
 	if (PE_parse_boot_argn("bt_baud", &value, sizeof(value))) {
 		want_baud = value;

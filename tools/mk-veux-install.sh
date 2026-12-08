@@ -21,9 +21,11 @@ done
 # The window server: OpenGL ES, or with METAL=1 hakios-metal, which on veux is slower and draws some things wrong (docs/veux.md,
 # Order step 6). Without metal=1 the plug-in is there and nothing names it.
 metal=; [ "${METAL:-0}" = 1 ] && metal="metal=1 ca_metallib=sim gpu_scanout_gate=2 anim_max=1"
+# Bluetooth, BT=1 (userland/build.sh with BT=1 too, and the firmware in fw-bt): after the Wi-Fi's start, whose supplies it uses
+bt=; [ "${BT:-0}" = 1 ] && bt="bt=4 bt_after=40 bt_mac=${BT_MAC:-02:11:22:33:44:55}"
 # no loader_return_after: the kernel keeps the phone; no epoch=: the clock is what the phone's RTC says
 args="sb_delay=8 root_apfs=ufs_darwin ufs=2 $(grep -v '^#' devices/veux/metal.args | tr '\n' ' ')"
-args="$args gpu=1 $metal ufs_write=1 var_hfs=ufs_darwin_data $(tr '\n' ' ' < devices/veux/soc.args) modem=1 wifi=1 battery=3 adsp=1 haptic=15 sound=4"
+args="$args gpu=1 $metal ufs_write=1 var_hfs=ufs_darwin_data $(tr '\n' ' ' < devices/veux/soc.args) modem=1 wifi=1 battery=3 adsp=1 haptic=15 sound=4 $bt"
 args=$(echo $args)
 echo "mk-veux-install.sh: ${#args} characters of arguments (with the loader's, 1000 fit: both here know the long line)"
 grep -aq "hakios_boot_line=1024" hakios-kernel || { echo "mk-veux-install.sh: hakios-kernel is from before the long command line: make kernel" >&2; exit 1; }

@@ -13,7 +13,8 @@
  *     same space (0xfc00 is its patch download, 0xfc0b its NVM, 0xfc14 its address): one of Broadcom's could be one of
  *     Qualcomm's. So none of them is sent to the controller. Each is answered here, as the MediaTek branch learned
  *     bluetoothd wants it answered: Command Complete, status 0, and the data its parser reads after the status -- one
- *     byte for 0xfd48, 16 for 0xfce2 with sub-command 0x15 or 0x36, 64 (the first 0x51) for 0xfd1b, none for the rest.
+ *     byte for 0xfd48, 16 for 0xfce2 with sub-command 0x15 or 0x36, 64 (the first 0x51) for 0xfd1b, none for the rest
+ *     (0xfce2 with 0x0d, the radio's statistics: an error).
  *   - the controller's own vendor events (event 0xff: Qualcomm's logs and the like) are not given to bluetoothd.
  *   - the address is the chip driver's (it writes the same one into the controller), not the Wi-Fi radio's plus one.
  * Kept as they were: Write_Default_Erroneous_Data_Reporting (0x0c5b) answered as done when the controller says it does not
@@ -277,6 +278,10 @@ vendor_answer(const uint8_t *command, unsigned length, uint8_t *answer)
 	const uint8_t sub = length >= 5 ? command[4] : 0;
 	const bool antenna = lo == 0xe2 && hi == 0xfc && (sub == 0x15 || sub == 0x36);
 	const bool cal = lo == 0x1b && hi == 0xfd;
+	/* _BCM_OlympicReadProfilingStats, asked for the power log some 30 s after bluetoothd's start: the shares of time spent
+	 * transmitting, receiving, asleep and otherwise (four 16-bit numbers). "Done" without them is an assertion and SIGABRT
+	 * (veux, runs 171113 and 171423); its parser takes an error and reads nothing, and there are no such numbers here. */
+	const bool no_stats = lo == 0xe2 && hi == 0xfc && sub == 0x0d;
 	const unsigned extra = cal ? 64 : antenna ? 16 : (lo == 0x48 && hi == 0xfd) ? 1 : 0;
 
 	answer[0] = 0x04;
@@ -285,7 +290,7 @@ vendor_answer(const uint8_t *command, unsigned length, uint8_t *answer)
 	answer[3] = 0x01;
 	answer[4] = lo;
 	answer[5] = hi;
-	answer[6] = 0x00;
+	answer[6] = no_stats ? 0x01 /* unknown HCI command */ : 0x00;
 	for (unsigned i = 0; i < extra; i++) {
 		answer[7 + i] = 0x00;
 	}
@@ -298,8 +303,8 @@ vendor_answer(const uint8_t *command, unsigned length, uint8_t *answer)
 	const bool olympic = hi == 0xfe && (lo == 0x29 || lo == 0x37);
 
 	if (olympic ? said_olympic++ < 40 : said_vsc++ < 60) {
-		say("vendor command %02x%02x (%u bytes%s%02x) answered here as done, %u bytes of data\n", hi, lo, length,
-		    length >= 5 ? ", first parameter " : "", length >= 5 ? sub : 0, extra);
+		say("vendor command %02x%02x (%u bytes%s%02x) answered here as %s, %u bytes of data\n", hi, lo, length,
+		    length >= 5 ? ", first parameter " : "", length >= 5 ? sub : 0, no_stats ? "unknown" : "done", extra);
 	}
 	return 7 + extra;
 }

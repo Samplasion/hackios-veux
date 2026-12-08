@@ -14,7 +14,7 @@
 | Haptics | taps and vibrations (`haptic=15`), from `boot_b` in normal use with sound on (the user, 2026-12-08) |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
-| Bluetooth | ported from the OnePlus 6T's, compiled only |
+| Bluetooth | on, with the Wi-Fi: iOS's `bluetoothd` runs the chip, scans and hears devices; pairing and sound not tried |
 | Cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
 ## Hardware
@@ -610,7 +610,7 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      - Any fastboot command within the loader's 10 s cancels the automatic start, a `getvar` too. Start it with
        `fastboot oem run`, or leave the phone alone.
      - A standalone boot leaves no log on the computer. To see one fail, repeat its arguments with `./xl run`.
-   - **Bluetooth**: ported, compiled only (2026-12-08). `drivers/bluetooth/hakios.bt3990.c` and its companions are the OnePlus 6T's
+   - **Bluetooth**: works up to scanning (2026-12-08); pairing and sound not tried. `drivers/bluetooth/hakios.bt3990.c` and its companions are the OnePlus 6T's
      (kiwiiiii-eth/hakios-xnu-kernel, `fajita`, `0fc680f`; its README reports AirPods and keyboards on the same kind of chip), with
      veux's serial engine 1 (`0x4a84000`), clocks, GPIO61 to 64 and pm6125 supplies (the file's head has the sources).
      - `bt=1` looks, `bt=2` powers the chip and asks its version, `bt=3` loads the firmware, `bt=4` gives it to iOS's `bluetoothd`
@@ -620,6 +620,16 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      - Not here yet from that port: what AirPods' audio needs beyond this (`BTAudioHALPlugin`, the HID resource driver).
      - Another way in, should this one fail: `BT_HCI_TRANSPORT=VIRT:VIRT:PATH` makes `bluetoothd` speak H4 over `PATH-in` and `PATH-out`.
      - `hakios.mpss.c` sends its supplies' voltages under the key `uV`; `hakios_rpm_vote_ldo()` and Linux use `uv`. Likely ignored. Not changed.
+     - Runs of 2026-12-08: the chip answers with ROM 0x201, SoC 0x40020150 (165022), which Android's Bluetooth service calls
+       `APACHE_VER_1_2_1`: its files are `apbtfw11.tlv` and `apnv11.bin` (the partition's `crbtfw21.tlv` is the same patch, its
+       `crnv21.bin` is not the same NVM). The driver looks for the `cr` names first, so only the `ap` pair goes to `../fw-bt`.
+       The firmware loads in 1 s at 3.2 Mbaud and six of six HCI commands are answered (170913).
+     - The supplies: voted with the modem and the Wi-Fi on, they hang the phone, which then sits in EDL (163306, 164007, 165442).
+       Left alone (the default with `wifi=1`; `bt_rails=MASK`) both radios work (172017, 172404). Which vote does it is not known.
+       `bt_pause=S` waits before each step, to find such a hang.
+     - `bluetoothd` died of SIGABRT some 30 s after its start: it reads the radio's statistics (0xfce2, 0x0d) and asserts when
+       "done" comes without them. Answered with an error, it stays (171710: 150 s; 172404, with the Wi-Fi: 170 s).
+     - `BT=1 tools/mk-veux-install.sh` adds `bt=4 bt_after=40` and an address (`BT_MAC=`; a made-up local one by default).
    - **Cellular** (MPSS NAS/UIM/SIM/data path — modem already boots and responds to QMI).
    - **Touch edge calibration** (ios-sweet patch 0071), **NFC**, and **Camera**.
 
