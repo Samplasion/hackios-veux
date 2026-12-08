@@ -3564,9 +3564,16 @@ rpm_write(const struct rpm_pipe *p, const void *data, uint32_t bytes)
 	return true;
 }
 
+/* one key of one RPM resource, in the active set: the GPU's rail ("rwgx" 0, "vlvl"), the memory's clock ("clk2" 0, "KHz") */
+#define RPM_RAIL_GX             0x78677772u     /* "rwgx" */
+#define RPM_KEY_LEVEL           0x6c766c76u     /* "vlvl" */
+#define RPM_MEM_CLK             0x326b6c63u     /* "clk2": Linux's QCOM_SMD_RPM_MEM_CLK, whose 0 is bimc */
+#define RPM_KEY_KHZ             0x007a484bu     /* "KHz" */
+
 static void
-gpu_rail_vote(uint32_t level)
+rpm_vote(uint32_t type, uint32_t id, uint32_t key, uint32_t value)
 {
+	static uint32_t sequence = 0x47580000u;
 	struct rpm_pipe tx = { 0 }, rx = { 0 };
 	uintptr_t toc;
 	uint32_t count;
@@ -3623,14 +3630,15 @@ gpu_rail_vote(uint32_t level)
 		} req = {
 			.cmd = 9, .channel = 1, .intent = 0, .chunk = 40, .left = 0,
 			.service = 0x00716572u,         /* "req" */
-			.length = 32, .msg_id = 0x47580001u, .set = 0,
-			.resource_type = 0x78677772u,   /* "rwgx" */
-			.resource_id = 0, .data_length = 12,
-			.key = 0x6c766c76u,             /* "vlvl" */
-			.value_length = 4, .value = level,
+			.length = 32, .msg_id = ++sequence, .set = 0,
+			.resource_type = type,
+			.resource_id = id, .data_length = 12,
+			.key = key,
+			.value_length = 4, .value = value,
 		};
 
-		printf("adreno: rail: about to ask RPM for level %#x on \"rwgx\" 0 (key \"vlvl\", active set)\n", level);
+		printf("adreno: rail: about to ask RPM for %u (%#x) on \"%.4s\" %u (key \"%.4s\", active set)\n", value, value,
+		    (const char *)&type, id, (const char *)&key);
 		if (!rpm_write(&tx, &req, sizeof(req))) {
 			printf("adreno: rail: no room in the pipe to RPM\n");
 			return;
@@ -3675,8 +3683,8 @@ gpu_rail_vote(uint32_t level)
 		sleep_ms(1);
 	}
 	printf("adreno: rail: %u answers from RPM%s\n", replies, rail_refused ? ", one with an error: not counted" : "");
-	if (replies > 0 && !rail_refused) {
-		gpu_rail_voted = level;
+	if (replies > 0 && !rail_refused && type == RPM_RAIL_GX) {
+		gpu_rail_voted = value;
 	}
 }
 
@@ -4089,7 +4097,15 @@ hakios_adreno_init(void)
 		uint32_t level = 0;
 
 		if (PE_parse_boot_argn("gpu_rail", &level, sizeof(level)) && level != 0) {
-			gpu_rail_vote(level);
+			rpm_vote(RPM_RAIL_GX, 0, RPM_KEY_LEVEL, level);
+		}
+		/*
+		 * ddr_khz=N: the memory's clock asked for, until the phone restarts. Nothing here asks for one on blair (ddr= is
+		 * the SC7280's, and the modem's votes name buses by types RPM has not got), and a full-screen fill takes 1.5 ms.
+		 */
+		level = 0;
+		if (PE_parse_boot_argn("ddr_khz", &level, sizeof(level)) && level != 0) {
+			rpm_vote(RPM_MEM_CLK, 0, RPM_KEY_KHZ, level);
 		}
 	}
 	if (!PE_parse_boot_argn("adreno", &last_step, sizeof(last_step))) {

@@ -241,6 +241,14 @@ MiniIOSurfaceDrawn(MiniIOSurface * surface, uint64_t milliseconds)
  */
 static TUNABLE(uint32_t, gWaitLines, "touch_lat", 0);
 
+/*
+ * Boot-arg gpu_scanout_gate: a submission that writes the surface the panel reads at that moment (fb_scanout=1: the window server has
+ * two, and is told of no end of the showing) is counted in the log (1), or waits until the panel has the next one, 50 ms at most
+ * (2). Off by default: freedreno names every buffer as written, so that a mere reader would wait too.
+ */
+static TUNABLE(uint32_t, gScanoutGate, "gpu_scanout_gate", 0);
+#define SCANOUT_GATE_MS         50
+
 static void
 slowWait(const char * kind, uint64_t began)
 {
@@ -997,6 +1005,30 @@ HakiosGPUUserClient::submit(struct msm_gem_submit * request)
 		goto out;
 	}
 	IOLockLock(gGPULock);
+	for (uint32_t i = 0; gScanoutGate != 0 && i < request->nr_bos; i++) {
+		struct gpu_buffer * b = buffer(bos[i].handle);
+		MiniIOSurface * s;
+		uint64_t from = mach_absolute_time(), waited = 0;
+		static uint32_t hits, late;
+
+		if (b == NULL || b->surface == NULL || !(bos[i].flags & 2 /* MSM_SUBMIT_BO_WRITE */) || b->surface->shownReading == 0 ||
+		    (s = MiniIOSurfaceCopy(b->surface->sid)) == NULL) {
+			continue;
+		}
+		while (gScanoutGate >= 2 && s->shownReading != 0 && waited < SCANOUT_GATE_MS * NSEC_PER_MSEC) {
+			IOLockUnlock(gGPULock);         /* (the display's thread wants it, to wait for the next frame's drawing) */
+			IOSleep(1);
+			IOLockLock(gGPULock);
+			absolutetime_to_nanoseconds(mach_absolute_time() - from, &waited);
+		}
+		hits++;
+		late += gScanoutGate >= 2 && s->shownReading != 0;
+		if (hits <= 20 || hits % 200 == 0) {
+			hakios_tl("scanout: drawn into while shown: surface %u, %u times so far; waited %llu us (%u times in vain)\n", s->sid, hits,
+			    waited / 1000, late);
+		}
+		MiniIOSurfaceDrop(s);
+	}
 	/*
 	 * The GPU reads memory and writes memory. What this processor's cache holds of an IOSurface
 	 * (somebody has written it, or has read it, as the display's driver does, and the GPU is to

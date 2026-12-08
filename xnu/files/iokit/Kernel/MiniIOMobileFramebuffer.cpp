@@ -2133,6 +2133,8 @@ IOMobileFramebuffer::pipeUnscaled(void)
 	fPipeScaled = false;
 }
 
+static TUNABLE(uint32_t, gSettleAtOnce, "gpu_scanout_gate", 0);
+
 /* Wait for the previous flip to latch (CTL_FLUSH bit clears), and check DPU 6.9 INTF_1 underrun. */
 void
 IOMobileFramebuffer::flipSettle(void)
@@ -2434,6 +2436,9 @@ IOMobileFramebuffer::show(const uint8_t * swap, MiniIOSurface ** surfaces)
 			FlushPoC_DcacheRegion((vm_offset_t) scanned->kbase + PAGE_SIZE, round_page(scanned->info.allocSize));
 		}
 		flipShowSurface(scanned, scannedAt);
+		if (gSettleAtOnce) {
+			flipSettle();           /* the panel has it: the surface before may be drawn into (gpu_scanout_gate=2) */
+		}
 		gShownSurface = sid;
 		fLastScanned = true;
 		drew = 1;
