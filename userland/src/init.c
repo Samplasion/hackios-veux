@@ -124,6 +124,7 @@ synthetic_dir(const char *path)
  *     nothing for NanoLaunchDaemons, LaunchAngels, nor xpc's launchd.plist, which launchd
  *     would read instead of the directory);
  *   - only our audio device among the audio server's plug-ins;
+ *   - our Metal plug-in, when the image has one, in /System/Library/Extensions;
  *   - the applications Darwin installs on its first boot (private/var/staged_system_apps)
  *     among the system's own in /Applications: another name for each there (a synthetic
  *     entry of the volume -- not a mount, which whatever registers the system's
@@ -199,6 +200,13 @@ flash_root(const char *dev)
 	    bind_dir(in_image("/xpc"), "/flash/System/Library/xpc"), "our launchd jobs, not Darwin's");
 	check(bind_dir(in_image("/hal"), "/flash/System/Library/Audio/Plug-Ins/HAL"),
 	    "our audio device, not Apple's plug-ins");
+	if (stat(in_image("/lib/HakiosMetal.bundle"), &fw_st) == 0) {
+		/* where Metal opens the plug-in that the accelerator names (metal=1); not there, and the window server
+		 * takes OpenGL ES without a word (the big system image has a link here: userland/build.sh) */
+		check(synthetic_dir("/flash/System/Library/Extensions/HakiosMetal.bundle") &&
+		    bind_dir(in_image("/lib/HakiosMetal.bundle"), "/flash/System/Library/Extensions/HakiosMetal.bundle"),
+		    "our Metal plug-in among the extensions");
+	}
 	if (stat("/fw", &fw_st) == 0) {
 		/* the audio DSP's firmware and the speakers' configuration, from the RAM image as in a RAM boot */
 		check(synthetic_dir("/flash/fw") && bind_dir("/fw", "/flash/fw"), "the firmware on /fw (adsp=1, sound=N)");
