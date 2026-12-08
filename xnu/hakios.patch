@@ -2260,6 +2260,45 @@ index e26a1d70f470..f91095c98d26 100644
  
  #if APPLE_ARM64_ARCH_FAMILY
  	configure_late_apple_regs();
+diff --git a/osfmk/arm/io_map.c b/osfmk/arm/io_map.c
+index 18ef2f02122f..f86535147666 100644
+--- a/osfmk/arm/io_map.c
++++ b/osfmk/arm/io_map.c
+@@ -58,11 +58,20 @@
+ #include <vm/vm_kern.h>
+ #include <vm/vm_map.h>
+ #include <arm/pmap.h>
++#include <os/atomic_private.h>
+ #include <san/kasan.h>
+ 
+ extern vm_offset_t virtual_space_start;     /* Next available kernel VA */
+ 
+-#define IO_MAP_SIZE            (8ul << 20)
++/*
++ * HakiOS: Apple's 8 MB are too few. What ml_io_map() hands out is never given back, and here each driver maps its
++ * registers for itself (on veux touch, battery, haptics and speakers 1 MB of the same pin controller each, the GPU's
++ * clocks 2 MB). Address space only: no memory is behind it until it is mapped.
++ */
++#define IO_MAP_SIZE            (64ul << 20)
++
++static _Atomic vm_size_t io_map_used;
++extern void hakios_tl(const char *format, ...) __printflike(1, 2);      /* to the log the loader keeps */
+ 
+ __startup_data static struct mach_vm_range io_range;
+ static SECURITY_READ_ONLY_LATE(vm_map_t) io_submap;
+@@ -128,6 +137,12 @@ io_map(
+ 		kmem_alloc(unmappable ? kernel_map : io_submap,
+ 		    &start, alloc_size, kmaflags, VM_KERN_MEMORY_IOKIT);
+ 		pmap_map(start, phys_addr, phys_addr + alloc_size, prot, flags);
++		if (!unmappable) {
++			vm_size_t used = os_atomic_add(&io_map_used, alloc_size, relaxed);
++
++			hakios_tl("io_map: %#llx, %lu KB for good; %lu of %lu KB used\n", (unsigned long long)phys_addr,
++			    (unsigned long)(alloc_size >> 10), (unsigned long)(used >> 10), IO_MAP_SIZE >> 10);
++		}
+ 	}
+ 	return start + start_offset;
+ }
 diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
 index 39daaf8db949..64ceb1a5f201 100644
 --- a/osfmk/arm/model_dep.c
