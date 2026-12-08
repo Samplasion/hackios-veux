@@ -514,8 +514,10 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
    - A second run without a restart hangs (`logs/102608-run.log.live`, `logs/103515-run.log.live`; the second left the phone in
      Qualcomm's EDL mode). This is the loader's known limit, not the fix above: `xl` restarts the loader before a second run when
      `/tmp/darwin-hakios-phone.ran` is there, and a run script that deletes that file must restart the phone itself.
-   - The kernel keeps 607 characters of arguments and drops the rest without an error: `logs/102339-run.log` lost
-     `haptic=15 sound=4` that way. For `./xl run`, leave `serial_number=` out.
+   - The command line: 1023 characters since 2026-12-08 (loader 0.6 and a kernel with `boot_args` revision 3), 607 before, when
+     `logs/102339-run.log` lost `haptic=15 sound=4` without an error. The long line is a field after Apple's structure, so either
+     can be older than the other: both then use the short line. Tried in QEMU in the three combinations with 823 characters, not
+     on the phone yet. `xl` refuses what does not fit (1000, or 607 with an older loader or kernel).
    - **NanoUniverse's shaders** (the Astronomy wallpaper's, out of the IPSW, never committed):
      - All 27 compile on the computer (`tools/air/corpus.py`).
      - `rc.jobs.nanouniverse` (`logs/211815-run.log`): 15 of the 17 fragment stages drew on the Adreno 619 with `air_run`'s

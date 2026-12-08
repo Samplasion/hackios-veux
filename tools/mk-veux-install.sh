@@ -25,9 +25,10 @@ metal=; [ "${METAL:-0}" = 1 ] && metal="metal=1 ca_metallib=sim"
 args="sb_delay=8 root_apfs=ufs_darwin ufs=2 $(grep -v '^#' devices/veux/metal.args | tr '\n' ' ')"
 args="$args gpu=1 $metal ufs_write=1 var_hfs=ufs_darwin_data $(tr '\n' ' ' < devices/veux/soc.args) modem=1 wifi=1 battery=3 adsp=1 haptic=15 sound=4"
 args=$(echo $args)
-echo "mk-veux-install.sh: ${#args} characters of arguments (with the loader's, the kernel keeps 607)"
+echo "mk-veux-install.sh: ${#args} characters of arguments (with the loader's, 1000 fit: both here know the long line)"
+grep -aq "hakios_boot_line=1024" hakios-kernel || { echo "mk-veux-install.sh: hakios-kernel is from before the long command line: make kernel" >&2; exit 1; }
 # (the loader puts up to 135 before them and rtc=, 16, after: the clock of a boot with no computer, dropped if it does not fit)
-[ ${#args} -le 455 ] || { echo "mk-veux-install.sh: too long" >&2; exit 1; }
+[ ${#args} -le 849 ] || { echo "mk-veux-install.sh: too long" >&2; exit 1; }
 xnuloader/mkpayload.py -o install-payload.bin loader.efi=xnuloader/loader.efi kernel=hakios-kernel \
 	ramdisk=userland/root.apfs resident=userland/flashboot.apfs --usb --autorun "$AUTORUN" --cmdline "$args"
 ./mkxnuimg.py --device veux -p install-payload.bin -o "$OUT"

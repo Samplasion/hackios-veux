@@ -244,8 +244,12 @@ run() { # run <oem command> <label>
 		# The loader puts up to 135 characters of its own before these and cuts what does not fit, the last arguments first,
 		# and the run then tests something else than was asked for: refused here instead.
 		local line="loader_return_after=${XL_SECS:-8} epoch=$(date +%s) sb_delay=${XL_SB_DELAY:-8} $args"
-		if [ $(( ${#line} + 135 )) -gt 607 ]; then
-			echo "xl: the arguments are too long: ${#line} characters and up to 135 of the loader's, and the kernel keeps 607. Take out $(( ${#line} + 135 - 607 ))"
+		# 607, or 1000 when the loader on the phone (0.6) and the kernel both know the long line (Apple's own readers of kern.bootargs
+		# and ours take 1023 at most)
+		local room=607
+		fb getvar version | grep -Eq 'version: 0\.([6-9]|[1-9][0-9])' && grep -aq "hakios_boot_line=1024" "$K" && room=1000
+		if [ $(( ${#line} + 135 )) -gt $room ]; then
+			echo "xl: the arguments are too long: ${#line} characters and up to 135 of the loader's, and $room fit. Take out $(( ${#line} + 135 - room ))"
 			return 1
 		fi
 		xnuloader/mkpayload.py -o run-payload.bin kernel=$K ${rd:+ramdisk=$rd} --cmdline "$line" >/dev/null || return 1

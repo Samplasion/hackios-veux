@@ -3445,6 +3445,31 @@ index 8b46efb05c86..e161ca426b1a 100644
  extern kern_return_t
  kern_work_interval_set_workload_id(mach_port_name_t port_name,
      struct kern_work_interval_workload_id_args *workload_id_args);
+diff --git a/pexpert/arm/pe_bootargs.c b/pexpert/arm/pe_bootargs.c
+index c6b87b081d2f..a12321f594d0 100644
+--- a/pexpert/arm/pe_bootargs.c
++++ b/pexpert/arm/pe_bootargs.c
+@@ -4,9 +4,19 @@
+ #include <pexpert/pexpert.h>
+ #include <pexpert/boot.h>
+ 
++/* HakiOS: what tools look for in the kernel file (xl) */
++__attribute__((used)) static const char hakios_boot_line[] = "hakios_boot_line=1024";
++
+ char *
+ PE_boot_args(
+ 	void)
+ {
+-	return (char *)((boot_args *)PE_state.bootArgs)->CommandLine;
++	boot_args *args = (boot_args *)PE_state.bootArgs;
++
++#if defined(__arm64__)
++	if (args->Revision >= kBootArgsRevisionLongLine) {
++		return args->CommandLineLong;
++	}
++#endif
++	return args->CommandLine;
+ }
 diff --git a/pexpert/arm/pe_fiq.c b/pexpert/arm/pe_fiq.c
 index 3ad743fc3efb..ce036c5a2c26 100644
 --- a/pexpert/arm/pe_fiq.c
@@ -3554,6 +3579,44 @@ index c84b2100bc19..aaad5cd2e8c6 100644
  #define MAX_CPU_CLUSTERS               1
  
  #define CORE_NCTRS                     8 /* Placeholder; KPC is not enabled for this target */
+diff --git a/pexpert/pexpert/arm64/boot.h b/pexpert/pexpert/arm64/boot.h
+index 2c2186ffbca5..bd6271192c7b 100644
+--- a/pexpert/pexpert/arm64/boot.h
++++ b/pexpert/pexpert/arm64/boot.h
+@@ -23,7 +23,12 @@
+  * This value matches iBoot's IBOOT_MAX_ENV_VAR_DATA_SIZE.
+  * There are no iBoot headers so have to duplicate it here for now.
+  */
+-#define BOOT_LINE_LENGTH        608
++#define BOOT_LINE_LENGTH_IBOOT  608
++/*
++ * HakiOS: a line of up to 1023 characters, in a field of its own after Apple's (CommandLineLong, Revision 3). Nothing of Apple's
++ * moves, so a loader from before it starts this kernel and the loader after it starts an older one, each with the short line.
++ */
++#define BOOT_LINE_LENGTH        1024
+ 
+ /*
+  * Video information..
+@@ -52,6 +57,7 @@ typedef struct Boot_Video       Boot_Video;
+  */
+ #define kBootArgsRevision               1
+ #define kBootArgsRevision2              2       /* added boot_args.bootFlags */
++#define kBootArgsRevisionLongLine       3       /* HakiOS: added boot_args.CommandLineLong */
+ #define kBootArgsVersion1               1
+ #define kBootArgsVersion2               2
+ 
+@@ -66,9 +72,10 @@ typedef struct boot_args {
+ 	uint32_t                machineType;            /* Machine Type */
+ 	void                    *deviceTreeP;           /* Base of flattened device tree */
+ 	uint32_t                deviceTreeLength;       /* Length of flattened tree */
+-	char                    CommandLine[BOOT_LINE_LENGTH];  /* Passed in command line */
++	char                    CommandLine[BOOT_LINE_LENGTH_IBOOT];  /* Passed in command line */
+ 	uint64_t                bootFlags;              /* Additional flags specified by the bootloader */
+ 	uint64_t                memSizeActual;          /* Actual size of memory */
++	char                    CommandLineLong[BOOT_LINE_LENGTH];      /* HakiOS, from Revision 3 on: the whole line */
+ } boot_args;
+ 
+ #define SOC_DEVICE_TYPE_BUFFER_SIZE     32
 diff --git a/san/conf/Makefile b/san/conf/Makefile
 index 050f34a53c49..c58ff62cd419 100644
 --- a/san/conf/Makefile

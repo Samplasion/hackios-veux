@@ -49,7 +49,8 @@ struct boot_video {
 	uint64_t v_baseAddr, v_display, v_rowBytes, v_width, v_height, v_depth;
 };
 
-#define BOOT_LINE_LENGTH 608
+#define BOOT_LINE_LENGTH_IBOOT 608
+#define BOOT_LINE_LENGTH 1024      /* commandLineLong: kernels that know boot_args revision 3 read it, others commandLine */
 
 struct boot_args {
 	uint16_t revision;
@@ -62,9 +63,10 @@ struct boot_args {
 	uint32_t machineType;
 	uint64_t deviceTreeP;
 	uint32_t deviceTreeLength;
-	char commandLine[BOOT_LINE_LENGTH];
+	char commandLine[BOOT_LINE_LENGTH_IBOOT];
 	uint64_t bootFlags;
 	uint64_t memSizeActual;
+	char commandLineLong[BOOT_LINE_LENGTH];
 };
 
 #define MH_MAGIC_64      0xFEEDFACFu
@@ -3187,7 +3189,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	/* --- boot_args ------------------------------------------------------ */
 	struct boot_args *ba = (struct boot_args *)ba_pa;
 	memset(ba, 0, sizeof(*ba));
-	ba->revision = 2;
+	ba->revision = 3;
 	ba->version = 2;
 	ba->virtBase = KERNEL_VIRT_BASE;
 	ba->physBase = phys_base;
@@ -3229,12 +3231,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	const char *base_cmdline = (PLAT->uart != 0 && !own_serial) ? "debug=0x8 serial=3 " : "debug=0x8 ";
 	uint32_t n = 0;
 	for (const char *c = base_cmdline; *c && n < BOOT_LINE_LENGTH - 1; c++) {
-		ba->commandLine[n++] = *c;
+		ba->commandLineLong[n++] = *c;
 	}
 	/* one processor unless the payload asks for more (of two "cpus=" the kernel takes the first) */
 	if (!more_cores) {
 		for (const char *c = "cpus=1 "; *c && n < BOOT_LINE_LENGTH - 1; c++) {
-			ba->commandLine[n++] = *c;
+			ba->commandLineLong[n++] = *c;
 		}
 	}
 	/* the root is the first RAM disk unless the payload says otherwise */
@@ -3244,12 +3246,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	}
 	if (rd_size != 0 && !own_root) {
 		for (const char *c = "rd=md0 "; *c && n < BOOT_LINE_LENGTH - 1; c++) {
-			ba->commandLine[n++] = *c;
+			ba->commandLineLong[n++] = *c;
 		}
 	}
 	if (wdt_armed) {
 		for (const char *c = "hv_wdt_pet=1 "; *c && n < BOOT_LINE_LENGTH - 1; c++) {
-			ba->commandLine[n++] = *c;
+			ba->commandLineLong[n++] = *c;
 		}
 	}
 	if (block_enabled) {
@@ -3258,12 +3260,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		uint64_t address = (uint64_t)(uintptr_t)&block_shared;
 
 		for (const char *c = prefix; *c && n < BOOT_LINE_LENGTH - 1; c++) {
-			ba->commandLine[n++] = *c;
+			ba->commandLineLong[n++] = *c;
 		}
 		for (int shift = 60; shift >= 0 && n < BOOT_LINE_LENGTH - 1; shift -= 4) {
-			ba->commandLine[n++] = hex[(address >> shift) & 0xf];
+			ba->commandLineLong[n++] = hex[(address >> shift) & 0xf];
 		}
-		if (n < BOOT_LINE_LENGTH - 1) ba->commandLine[n++] = ' ';
+		if (n < BOOT_LINE_LENGTH - 1) ba->commandLineLong[n++] = ' ';
 	}
 	if (battery_requested) {
 		static const char prefix[] = "battery_shared_pa=0x";
@@ -3271,12 +3273,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		uint64_t address = (uint64_t)(uintptr_t)&charger_shared;
 
 		for (const char *c = prefix; *c && n < BOOT_LINE_LENGTH - 1; c++) {
-			ba->commandLine[n++] = *c;
+			ba->commandLineLong[n++] = *c;
 		}
 		for (int shift = 60; shift >= 0 && n < BOOT_LINE_LENGTH - 1; shift -= 4) {
-			ba->commandLine[n++] = hex[(address >> shift) & 0xf];
+			ba->commandLineLong[n++] = hex[(address >> shift) & 0xf];
 		}
-		if (n < BOOT_LINE_LENGTH - 1) ba->commandLine[n++] = ' ';
+		if (n < BOOT_LINE_LENGTH - 1) ba->commandLineLong[n++] = ' ';
 	}
 	/* the version of this kernel, for sysctl kern.hakios.version and the kernel's log (no spaces in it) */
 	if (pi.kernel_version != NULL && pi.kernel_version[0] != 0) {
@@ -3285,12 +3287,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 
 		if (n + need < BOOT_LINE_LENGTH - 1) {
 			for (const char *c = prefix; *c; c++) {
-				ba->commandLine[n++] = *c;
+				ba->commandLineLong[n++] = *c;
 			}
 			for (const char *c = pi.kernel_version; *c && *c != ' '; c++) {
-				ba->commandLine[n++] = *c;
+				ba->commandLineLong[n++] = *c;
 			}
-			ba->commandLine[n++] = ' ';
+			ba->commandLineLong[n++] = ' ';
 		} else {
 			print("WARNING: hakios_kver= does not fit in the kernel command line (%d of %d used)\n", (uint64_t)before,
 			    (uint64_t)(BOOT_LINE_LENGTH - 1));
@@ -3301,12 +3303,12 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 		static const char hex[] = "0123456789abcdef";
 
 		for (const char *c = prefix; *c && n < BOOT_LINE_LENGTH - 1; c++) {
-			ba->commandLine[n++] = *c;
+			ba->commandLineLong[n++] = *c;
 		}
 		for (int shift = 60; shift >= 0 && n < BOOT_LINE_LENGTH - 1; shift -= 4) {
-			ba->commandLine[n++] = hex[(fb2_pa >> shift) & 0xf];
+			ba->commandLineLong[n++] = hex[(fb2_pa >> shift) & 0xf];
 		}
-		if (n < BOOT_LINE_LENGTH - 1) ba->commandLine[n++] = ' ';
+		if (n < BOOT_LINE_LENGTH - 1) ba->commandLineLong[n++] = ' ';
 	}
 	/*
 	 * The payload's own command line, last. The kernel's boot_args holds BOOT_LINE_LENGTH characters and the
@@ -3315,7 +3317,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	 */
 	const char *rest = pi.cmdline;
 	for (; *rest && n < BOOT_LINE_LENGTH - 1; rest++) {
-		ba->commandLine[n++] = *rest;
+		ba->commandLineLong[n++] = *rest;
 	}
 	if (*rest != 0) {
 		print("WARNING: the kernel command line is TRUNCATED: %d characters of the payload's cmdline did not fit in the "
@@ -3332,16 +3334,27 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 			rtc /= 10;
 		} while (rtc != 0);
 		if (*rest == 0 && n + 5 + d < BOOT_LINE_LENGTH - 1) {
-			if (n > 0 && ba->commandLine[n - 1] != ' ') {
-				ba->commandLine[n++] = ' ';
+			if (n > 0 && ba->commandLineLong[n - 1] != ' ') {
+				ba->commandLineLong[n++] = ' ';
 			}
 			for (const char *c = "rtc="; *c; c++) {
-				ba->commandLine[n++] = *c;
+				ba->commandLineLong[n++] = *c;
 			}
 			while (d > 0) {
-				ba->commandLine[n++] = digits[--d];
+				ba->commandLineLong[n++] = digits[--d];
 			}
 		}
+	}
+	/* for a kernel from before the long line: as many whole arguments as its field holds */
+	{
+		uint32_t cut = n;
+
+		if (cut > BOOT_LINE_LENGTH_IBOOT - 1) {
+			for (cut = BOOT_LINE_LENGTH_IBOOT - 1; cut > 0 && ba->commandLineLong[cut] != ' '; cut--) {
+			}
+		}
+		memcpy(ba->commandLine, ba->commandLineLong, cut);
+		ba->commandLine[cut] = 0;
 	}
 	print("cmdline: %d of %d characters\n", (uint64_t)n, (uint64_t)(BOOT_LINE_LENGTH - 1));
 
@@ -3609,7 +3622,7 @@ run_kernel(int have_checkpoint, uint64_t checkpoint)
 	ba->deviceTreeP = dt_pa - slide;
 	ba->deviceTreeLength = dt_len;
 	print("device tree %x len %x, boot_args %x, top %x\n", dt_pa, (uint64_t)dt_len, ba_pa, top);
-	print("cmdline: %s\n", ba->commandLine);
+	print("cmdline: %s\n", ba->commandLineLong);
 	if (kernel_mpidr != this_mpidr) {
 		print("the kernel will run on core %x (this is core %x)\n", kernel_mpidr, this_mpidr);
 	}
@@ -3981,7 +3994,7 @@ fb_command(char *cmd)
 			if (str_eq(var, "product")) {
 				fb_reply("OKAY", "xnuloader");
 			} else if (str_eq(var, "version")) {
-				fb_reply("OKAY", "0.5");
+				fb_reply("OKAY", "0.6");        /* 0.6: the long command line */
 			} else if (str_eq(var, "max-download-size")) {
 				fb_reply("OKAY", download_to_ramdisk ? "0xffffffff" : "0x03f00000");
 			} else if (str_eq(var, "result")) {
