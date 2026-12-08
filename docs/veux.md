@@ -563,6 +563,9 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      (`logs/135828-run.log`). Not committed: the bug described at `poster_switcher_allowed()` still shows (the user, 2026-12-08;
      seen on OpenGL ES, not judged on Metal yet).
    - Pitfalls of the installed image (2026-12-07):
+     - After 6 restarts into HakiOS the phone started Android (the user, 2026-12-08). Likely the bootloader's A/B counter, not read
+       out yet: a slot nobody marks successful has a few tries, and HakiOS does not mark it. `fastboot set_active b` in the
+       stock bootloader fills it again. Marking it from HakiOS would write to the partition table: not done, ask first.
      - `mk-veux-install.sh` packs whatever `userland/root.apfs` is there. A RAM build (no `FLASHBOOT=1`) or a test build
        overwrites it: rebuild with the flash line in the script's header first.
      - Any fastboot command within the loader's 10 s cancels the automatic start, a `getvar` too. Start it with
