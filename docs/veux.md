@@ -14,7 +14,7 @@
 | Haptics | taps and vibrations (`haptic=15`), from `boot_b` in normal use with sound on (the user, 2026-12-08) |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
-| Bluetooth | on, with the Wi-Fi: iOS's `bluetoothd` runs the chip, scans and hears devices; pairing and sound not tried |
+| Bluetooth | on, with the Wi-Fi: pairing, and typing with an Apple keyboard; no mice, media keys or sound yet |
 | Cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
 ## Hardware
@@ -610,12 +610,15 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      - Any fastboot command within the loader's 10 s cancels the automatic start, a `getvar` too. Start it with
        `fastboot oem run`, or leave the phone alone.
      - A standalone boot leaves no log on the computer. To see one fail, repeat its arguments with `./xl run`.
-   - **Bluetooth**: works up to scanning (2026-12-08); pairing and sound not tried. `drivers/bluetooth/hakios.bt3990.c` and its companions are the OnePlus 6T's
+   - **Bluetooth**: pairs, and an Apple keyboard types (2026-12-08); no sound yet. `drivers/bluetooth/hakios.bt3990.c` and its companions are the OnePlus 6T's
      (kiwiiiii-eth/hakios-xnu-kernel, `fajita`, `0fc680f`; its README reports AirPods and keyboards on the same kind of chip), with
      veux's serial engine 1 (`0x4a84000`), clocks, GPIO61 to 64 and pm6125 supplies (the file's head has the sources).
      - `bt=1` looks, `bt=2` powers the chip and asks its version, `bt=3` loads the firmware, `bt=4` gives it to iOS's `bluetoothd`
        (userland built with `BT=1`). `bt_after=S` (30) is when. The supplies are shared with the Wi-Fi, never voted off.
-     - Not here yet from that port: what AirPods' audio needs beyond this (`BTAudioHALPlugin`, the HID resource driver).
+     - Keyboards: `hakios.hidresource.cpp` stands in for IOHIDFamily's IOHIDResource, `hakios.hidres.c` queues the reports on
+       `/dev/hakios-hid` (only `backboardd` may open it), `hid_thread()` in `inject.c` posts the keys. Run 175035, an Apple keyboard
+       (0x4c/0x267, classic Bluetooth): it types. Only the boot keyboard's layout is read; no media keys, no mice.
+     - Not here yet from that port: what AirPods' audio needs beyond this (`BTAudioHALPlugin`).
      - Another way in, should this one fail: `BT_HCI_TRANSPORT=VIRT:VIRT:PATH` makes `bluetoothd` speak H4 over `PATH-in` and `PATH-out`.
      - `hakios.mpss.c` sends its supplies' voltages under the key `uV`; `hakios_rpm_vote_ldo()` and Linux use `uv`. Likely ignored. Not changed.
      - Runs of 2026-12-08: the chip answers with ROM 0x201, SoC 0x40020150 (165022), which Android's Bluetooth service calls

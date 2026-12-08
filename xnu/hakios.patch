@@ -119,10 +119,10 @@ index 4b83160780c3..8997af1f0e1b 100644
  include $(MakeInc_rule)
  include $(MakeInc_dir)
 diff --git a/bsd/conf/files b/bsd/conf/files
-index 44274016a4cf..ffb27c7cfdd4 100644
+index 44274016a4cf..69c9c6141dfd 100644
 --- a/bsd/conf/files
 +++ b/bsd/conf/files
-@@ -109,6 +109,55 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
+@@ -109,6 +109,56 @@ bsd/dev/munge.c 			optional config_requires_u32_munging
  bsd/dev/unix_startup.c			standard
  
  bsd/dev/monotonic.c optional monotonic
@@ -155,6 +155,7 @@ index 44274016a4cf..ffb27c7cfdd4 100644
 +bsd/dev/hakios.goodix.c                  optional hakios_goodix
 +bsd/dev/hakios.gt9896.c                  optional hakios_gt9896
 +bsd/dev/hakios.buttons.c                 optional hakios_buttons
++bsd/dev/hakios.hidres.c                  optional hakios_hidresource
 +bsd/dev/hakios.qmi.c                     optional hakios_qmi
 +bsd/dev/hakios.mpss.c                    optional hakios_modem
 +bsd/dev/hakios.cell.c                    optional hakios_modem
@@ -178,7 +179,7 @@ index 44274016a4cf..ffb27c7cfdd4 100644
  bsd/dev/dev_perfmon.c optional config_perfmon
  
  bsd/libkern/crc32.c			standard
-@@ -155,6 +204,52 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
+@@ -155,6 +205,52 @@ bsd/miscfs/devfs/devfs_vfsops.c		optional devfs
  bsd/miscfs/mockfs/mockfs_fsnode.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vfsops.c	optional mockfs
  bsd/miscfs/mockfs/mockfs_vnops.c	optional mockfs
@@ -231,7 +232,7 @@ index 44274016a4cf..ffb27c7cfdd4 100644
  
  bsd/miscfs/routefs/routefs_ops.c	optional routefs
  
-@@ -361,6 +456,7 @@ bsd/security/audit/audit_syscalls.c		standard
+@@ -361,6 +457,7 @@ bsd/security/audit/audit_syscalls.c		standard
  bsd/security/audit/audit_worker.c		optional config_audit
  
  bsd/pthread/pthread_shims.c		standard
@@ -239,7 +240,7 @@ index 44274016a4cf..ffb27c7cfdd4 100644
  bsd/pthread/pthread_priority.c		standard
  bsd/pthread/pthread_workqueue.c		standard
  
-@@ -383,6 +479,7 @@ bsd/kern/kern_debug.c			standard
+@@ -383,6 +480,7 @@ bsd/kern/kern_debug.c			standard
  bsd/kern/kern_symfile.c			standard
  bsd/kern/kern_descrip.c			standard
  bsd/kern/kern_guarded.c			standard
@@ -1913,10 +1914,10 @@ index 83259ebf9835..8864e5c7cc41 100644
  DOCONFDEPS += $(MASTERCONFDIR)/MASTER.$(DOCONF_ARCH_CONFIG_LC).$(CURRENT_MACHINE_CONFIG_LC)
  endif
 diff --git a/iokit/conf/files b/iokit/conf/files
-index 5fb0a52062e0..c20bc365a814 100644
+index 5fb0a52062e0..01b7713f6553 100644
 --- a/iokit/conf/files
 +++ b/iokit/conf/files
-@@ -79,6 +79,18 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
+@@ -79,6 +79,19 @@ iokit/Kernel/IOSubMemoryDescriptor.cpp			optional iokitcpp
  iokit/Kernel/IOGuardPageMemoryDescriptor.cpp		optional iokitcpp
  
  iokit/Kernel/IOPlatformExpert.cpp			optional iokitcpp
@@ -1927,6 +1928,7 @@ index 5fb0a52062e0..c20bc365a814 100644
 +iokit/Kernel/hakios.stubs.cpp            optional iokitcpp
 +iokit/Kernel/hakios.bluetooth.cpp        optional hakios_bt3990 iokitcpp
 +iokit/Kernel/hakios.gpu.cpp              optional hakios_adreno iokitcpp
++iokit/Kernel/hakios.hidresource.cpp      optional hakios_hidresource iokitcpp
 +iokit/Kernel/hakios.battery.cpp          optional hakios_battery iokitcpp
 +iokit/Kernel/hakios.wlan.cpp             optional hakios_wifi iokitcpp
 +# end of the HakiOS drivers

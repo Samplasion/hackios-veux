@@ -12,6 +12,8 @@ input    bsd/dev/hakios.goodix.c
 input    bsd/dev/hakios.gt9896.c
 input    bsd/dev/hakios.focaltech_fw.h
 input    bsd/dev/hakios.input.c
+input    bsd/dev/hakios.hidres.c
+input    iokit/Kernel/hakios.hidresource.cpp
 input    bsd/dev/hakios.buttons.c
 input    bsd/dev/hakios.virtio_input.c
 
