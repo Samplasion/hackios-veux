@@ -577,6 +577,23 @@ __attribute__((used)) static struct {
 	(const void *)watched_assert_rtn, (const void *)__assert_rtn
 };
 
+/*
+ * The pictures PosterBoard keeps of its posters, as PNG rather than ATX (ASTC in a container of chunks): it maps each one back after
+ * writing it, and ImageIO's reading of the ATX runs past the end of the file, SIGBUS in IterateChunks() under
+ * -[PBFPosterSnapshotter _lock_storeImage:definition:error:] (8 times in 7 runs, logs/110557-run.log).
+ */
+static id
+poster_picture_format(id self, __unused SEL selector)
+{
+	static bool told;
+
+	if (!told) {
+		told = true;
+		say("hakios: PosterBoard: its posters' pictures are kept as PNG, not ATX\n", 68);
+	}
+	return ((id (*)(id, SEL))objc_msgSend)(self, sel_registerName("png"));
+}
+
 /* Put ours in the place of a method, keeping the one that was there. */
 static void
 watch(const char *name, const char *selector, IMP ours, void *theirs)
@@ -644,6 +661,14 @@ hakios_app_init(void)
 	watch("__NSArrayM", "addObject:", (IMP)watched_array_add, &original_array_add);
 	watch("NSURL", "initFileURLWithPath:", (IMP)watched_url_init, &original_url_init);
 	watch("NSURL", "initFileURLWithPath:isDirectory:", (IMP)watched_url_is_dir_init, &original_url_is_dir_init);
+	if (strcmp(name, "PosterBoard") == 0) {
+		Class format = objc_getClass("PBUIImageOnDiskFormat");
+		Method atx = format != NULL ? class_getClassMethod(format, sel_registerName("defaultATX")) : NULL;
+
+		if (atx != NULL && class_getClassMethod(format, sel_registerName("png")) != NULL) {
+			method_setImplementation(atx, (IMP)poster_picture_format);
+		}
+	}
 	watch("PBFGalleryViewController", "viewDidLoad", (IMP)watched_gallery_did_load, &original_gallery_did_load);
 	watch("PBFGalleryViewController", "viewWillAppear:", (IMP)watched_gallery_appear, &original_gallery_appear);
 	watch("PBFPosterGalleryDataProvider", "setOrderedSectionIdentifiers:", (IMP)watched_set_ordered_sections, &original_set_ordered_sections);
