@@ -45,3 +45,7 @@ Fetched at build time, never committed:
   runtime has obligations, which are "to verify" before any distribution (THIRD_PARTY_LICENSES.md, COMPLIANCE.md).
 - QuartzCore's default.metallib for the window server's Metal (tools/ca-metallib.py): Apple's; what you supply from your own Mac or IPSW,
   on your machine, never committed.
+- Bluetooth (drivers/bluetooth/hakios.bt3990.c, hakios.bthci.c, hakios.btsk.c, hakios.bluetooth.cpp, APSL 2.0; userland/src/inject_bt.c and
+  system_groups() of userland/src/init.c, MIT): from the OnePlus 6T's port, github.com/kiwiiiii-eth/hakios-xnu-kernel, branch fajita at
+  0fc680f (the HakiOS authors), whose iOS side is after HakiOS's MediaTek branch (github.com/oosexgang/hakios-xnu-kernel, mtk). veux's
+  clocks, pins, engine and supplies are this tree's.

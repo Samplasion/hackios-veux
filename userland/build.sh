@@ -53,6 +53,8 @@
 #                      M2V=1        (with TURNIP=1) and UniXNU's Metal on Vulkan (tools/mk-m2v.sh: AdrenoMetal's
 #                                   frontend over metal2vulkan), in bin/m2v_test, which opens it as a Metal device
 #                                   and draws (src/m2v_test.m; RC_JOBS=rc.jobs.m2vtest)
+#                      BT=1         Bluetooth (the kernel's bt=4): iOS's bluetoothd and what it needs as jobs, src/inject_bt.c inside
+#                                   BlueTool and bluetoothd, the chip's firmware from ../fw-bt in /fw
 #                      NANOUNIVERSE=1 builds src/nanouniverse_metal_test.m for METAL_PLUGIN=ca; its job loads and
 #                                   renders the classic_sprite stages from NanoUniverse.framework's default.metallib
 #                      ADSP=1       with the audio DSP's firmware from ../fw-audio in fw/ (20 MB; for the
@@ -127,6 +129,11 @@ DARWIN_JOBS=${JOBS-"
 # (Count a QEMU run log with its duplicate lines removed: run-darwin.sh prints launchd's log twice.)
 # WIFID=0 leaves it out.
 [ "${WIFID-1}" != 0 ] && DARWIN_JOBS="$DARWIN_JOBS com.apple.wifid"
+# Bluetooth (BT=1, the kernel's drivers/bluetooth/hakios.bt3990.c with bt=4): bluetoothd, BlueTool (which src/inject_bt.c
+# turns into an answer that the controller is up), and what bluetoothd asks for on its way: tccd, securityd, keybagd, and
+# BTLEServer (com.apple.BTServer.le), the HID-over-GATT side of a BLE keyboard. The list is the OnePlus 6T's port's
+# (kiwiiiii-eth/hakios-xnu-kernel, branch fajita), after HakiOS's MediaTek branch.
+[ -n "${BT:-}" ] && DARWIN_JOBS="$DARWIN_JOBS com.apple.bluetoothd com.apple.BlueTool com.apple.tccd com.apple.securityd com.apple.mobile.keybagd com.apple.BTServer.le"
 # The programs (file names) started with a library of ours inside them: "LIBRARY NAME..." per line
 # (src/inject.c is libhakios.dylib, src/inject_sb.c is libhakios.sb.dylib, src/inject_media.c is
 # libhakios.media.dylib).
@@ -141,6 +148,8 @@ INJECT=${INJECT-"/redwood/lib/libhakios.dylib backboardd containermanagerd conta
 /redwood/lib/libhakios.media.dylib mediaserverd
 /redwood/lib/libhakios.app.dylib Sileo PosterBoard searchd duetexpertd mobileassetd
 /redwood/lib/libhakios.tweaks.dylib Preferences"}
+[ -n "${BT:-}" ] && INJECT="$INJECT
+/redwood/lib/libhakios.bt.dylib BlueTool bluetoothd"
 mkdir -p obj
 
 if [ -z "$PREBUILT" ] && ! command -v ld64 >/dev/null; then PREBUILT=1; fi
@@ -259,6 +268,9 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		# ... and inside an application, to say what killed it (src/inject_app.c)
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.app.dylib -lobjc \
 			-o obj/libhakios.app.dylib src/inject_app.c
+		# ... and inside BlueTool and bluetoothd, for Bluetooth on a controller that is not Broadcom's (src/inject_bt.c)
+		$DYN -dynamiclib -install_name /redwood/lib/libhakios.bt.dylib \
+			-o obj/libhakios.bt.dylib src/inject_bt.c
 		$DYN -O2 -dynamiclib -install_name /redwood/lib/libhakios.media.dylib -framework CoreFoundation -framework CoreMedia \
 			-framework CoreVideo -framework IOSurface -lobjc \
 			-o obj/libhakios.media.dylib src/inject_media.c src/camera_device.c src/camera_isp.c
@@ -389,6 +401,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 	cp obj/libhakios.dylib obj/libhakios.sb.dylib root/lib/
 	[ -f obj/libhakios.media.dylib ] && cp obj/libhakios.media.dylib root/lib/     # (as with cpu_test)
 	[ -f obj/libhakios.app.dylib ] && cp obj/libhakios.app.dylib root/lib/
+	[ -n "${BT:-}" ] && [ -f obj/libhakios.bt.dylib ] && cp obj/libhakios.bt.dylib root/lib/
 	[ -f obj/libhakios.tweaks.dylib ] && cp obj/libhakios.tweaks.dylib root/lib/
 	if [ -f obj/HakiosAudio ]; then
 		mkdir -p root/lib/HakiosAudio.driver
@@ -647,6 +660,13 @@ if [ -n "$FLASHBOOT" ] && [ -f $CACHE/dyld_shared_cache_arm64 ]; then
 	if [ -f ../fw-audio/adsp.mdt ]; then
 		mkdir -p flashboot/fw
 		cp ../fw-audio/adsp.mdt ../fw-audio/adsp.b0[2-9] ../fw-audio/adsp.b[1-9][0-9] flashboot/fw/
+	fi
+	# the Bluetooth chip's rampatch and NVM (BT=1), out of the phone's partition "bluetooth", image/, in lower case: not in the
+	# repository. Without them bt=2 still asks the chip for its version, which says which files it wants
+	if [ -n "${BT:-}" ]; then
+		mkdir -p flashboot/fw
+		for f in ../fw-bt/*btfw*.tlv ../fw-bt/*nv*.bin; do [ -f "$f" ] && cp "$f" flashboot/fw/; done
+		ls flashboot/fw/*btfw*.tlv >/dev/null 2>&1 || echo "build.sh: BT=1: no firmware in ../fw-bt: bt=3 and up will not get past the version"
 	fi
 	if [ -f ../fw-audio/aw882xx_acf.bin ]; then
 		mkdir -p flashboot/fw
