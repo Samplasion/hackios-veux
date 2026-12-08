@@ -614,9 +614,7 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      (kiwiiiii-eth/hakios-xnu-kernel, `fajita`, `0fc680f`; its README reports AirPods and keyboards on the same kind of chip), with
      veux's serial engine 1 (`0x4a84000`), clocks, GPIO61 to 64 and pm6125 supplies (the file's head has the sources).
      - `bt=1` looks, `bt=2` powers the chip and asks its version, `bt=3` loads the firmware, `bt=4` gives it to iOS's `bluetoothd`
-       (userland built with `BT=1`). `bt_after=S` (30) is when. First runs with Wi-Fi up: the supplies are shared, never voted off.
-     - Not known: the chip. The tree says WCN3990; another SM6375 phone reports a WCN3988 under that name. Its version tells, and
-       so do the names in the partition `bluetooth` (`crbtfw*`, `crnv*` or `apbtfw*`, `apnv*`), which go to `../fw-bt`.
+       (userland built with `BT=1`). `bt_after=S` (30) is when. The supplies are shared with the Wi-Fi, never voted off.
      - Not here yet from that port: what AirPods' audio needs beyond this (`BTAudioHALPlugin`, the HID resource driver).
      - Another way in, should this one fail: `BT_HCI_TRANSPORT=VIRT:VIRT:PATH` makes `bluetoothd` speak H4 over `PATH-in` and `PATH-out`.
      - `hakios.mpss.c` sends its supplies' voltages under the key `uV`; `hakios_rpm_vote_ldo()` and Linux use `uv`. Likely ignored. Not changed.
