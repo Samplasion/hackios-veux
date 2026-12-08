@@ -11,7 +11,7 @@
 | Wi-Fi | 2.4 and 5 GHz (VHT80), autoconnect, signal bars |
 | Battery | level and charging state (`battery=3`); a wall charger not tried |
 | Speakers | iOS sound plays, from `boot_b` too (`sound=4`, the user, 2026-12-08) |
-| Haptics | taps and vibrations in runs from the computer (`haptic=15`), also with sound; **not from `boot_b` with sound on** (the user, 2026-12-08) |
+| Haptics | taps and vibrations (`haptic=15`), from `boot_b` too with sound on (OpenGL ES image, the user, 2026-12-08); not felt in the Metal image before it; short dropouts when the chip is restarted after a bus error |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
 | Bluetooth, cellular, NFC, camera | not done (the modem boots and answers QMI) |
@@ -554,7 +554,8 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        - Not looked at: the grey screenshot in Photos, the magenta wallpaper in Safari and Settings, scanout with Metal. In Maps
          the plus sign in "Add" was missing in the last tour.
      - Haptics: the same installed image (OpenGL ES) started with `fastboot oem run` played 6 taps and a vibration by its log, with
-       sound on. Not felt by anybody on record, and a standalone start leaves no log.
+       sound on. Started standalone, that image's haptics are felt
+       and it is as smooth as before Metal (the user). Why they were not felt in the Metal image is not known.
      - So the install script leaves Metal out again (OpenGL ES); `METAL=1 tools/mk-veux-install.sh` puts it in.
      - Once a standalone start has begun, the loader did not answer `oem log` (2026-12-08). For a log of the installed kernel, start
        it with `fastboot oem run`.
@@ -565,7 +566,7 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
    - Pitfalls of the installed image (2026-12-07):
      - After 6 restarts into HakiOS the phone started Android (the user, 2026-12-08). Likely the bootloader's A/B counter, not read
        out yet: a slot nobody marks successful has a few tries, and HakiOS does not mark it. `fastboot set_active b` in the
-       stock bootloader fills it again. Marking it from HakiOS would write to the partition table: not done, ask first.
+       stock bootloader fills it again. Marking it from HakiOS would write to the partition table: the user decided against it for now (2026-12-08).
      - `mk-veux-install.sh` packs whatever `userland/root.apfs` is there. A RAM build (no `FLASHBOOT=1`) or a test build
        overwrites it: rebuild with the flash line in the script's header first.
      - Any fastboot command within the loader's 10 s cancels the automatic start, a `getvar` too. Start it with
