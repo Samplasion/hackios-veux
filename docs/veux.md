@@ -11,7 +11,7 @@
 | Wi-Fi | 2.4 and 5 GHz (VHT80), autoconnect, signal bars |
 | Battery | level and charging state (`battery=3`); a wall charger not tried |
 | Speakers | iOS sound plays, from `boot_b` too (`sound=4`, the user, 2026-12-08) |
-| Haptics | taps and vibrations (`haptic=15`), with sound on and with either renderer; they died away in use, a fix is in (step 6), to be tried from `boot_b` |
+| Haptics | taps and vibrations (`haptic=15`), from `boot_b` in normal use with sound on (the user, 2026-12-08) |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
 | Bluetooth, cellular, NFC, camera | not done (the modem boots and answers QMI) |
@@ -516,8 +516,8 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      `/tmp/darwin-hakios-phone.ran` is there, and a run script that deletes that file must restart the phone itself.
    - The command line: 1023 characters since 2026-12-08 (loader 0.6 and a kernel with `boot_args` revision 3), 607 before, when
      `logs/102339-run.log` lost `haptic=15 sound=4` without an error. The long line is a field after Apple's structure, so either
-     can be older than the other: both then use the short line. Tried in QEMU in the three combinations with 823 characters, not
-     on the phone yet. `xl` refuses what does not fit (1000, or 607 with an older loader or kernel).
+     can be older than the other: both then use the short line. Tried in QEMU in the three combinations with 823 characters, and
+     on the phone with 803 (`logs/140542-run.log`). `xl` refuses what does not fit (1000, or 607 with an older loader or kernel).
    - **NanoUniverse's shaders** (the Astronomy wallpaper's, out of the IPSW, never committed):
      - All 27 compile on the computer (`tools/air/corpus.py`).
      - `rc.jobs.nanouniverse` (`logs/211815-run.log`): 15 of the 17 fragment stages drew on the Adreno 619 with `air_run`'s
@@ -565,7 +565,25 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        - From `boot_b` (the user, the image before this fix): the dock no longer flashes, still less smooth than OpenGL ES, and now and
          then a black or white flicker with an edge from top left to bottom right. Two triangles make a rectangle with such an edge;
          the cause is not known.
-       - Not looked at: the magenta wallpaper in Safari and Settings. In Maps the plus sign in
+       - 2026-12-08, afternoon: one scripted tour on both renderers, scanout on, the frames shown within 18 ms of the one before: OpenGL
+         ES 84 to 87 % (`logs/143424-run.log`, `144742`, `151749`), Metal 62 to 64 % (`144019`, `144941`, `151937`), Metal with
+         `anim_max=1` 76 to 78 % (`152206`, `153035`). Without it CoreAnimation ran light animations at 30 a second on Metal, the GPU
+         busy under 1 ms for each. Left: heavy frames, 6 to 13 ms of recording and 12 to 14 of the GPU's, one after the other.
+         No gain: the memory clock (`ddr_khz=1555000`, which RPM takes: `141041` against `141255`), GMEM (slower: 52 to 53 %, `143622`,
+         `143821`), the draws handed to the GPU in parts (`152659`, `153236`; taken out again), `wallpaper_freeze=1` (`152501`).
+         `metal_defer=1` is far worse (15 %, `144543`).
+       - The dock's strips in GMEM: found. The visibility streams' bins count from the window's corner, and the tiles began at the
+         redrawn area's. Broken in `142125`, whole in `142331` (no streams), `142537` (the whole window) and, with the streams for tiles
+         from the corner alone, in `142844` and `143157`.
+       - Metal drew into the surface the panel was reading, some 200 to 400 times in 1350 frames (`140542`): the window server has two
+         and is told of no end of the showing. Likely the flicker with the diagonal edge; `gpu_scanout_gate=2` makes such a submission
+         wait (never in vain in `140805`, and at no cost in late frames). Not judged by eye yet.
+       - The stand-ins went through an audit of every label asked for so far (65): eight gave a wrong program. The flag `c` is another
+         function, whose `buffer(4)` is `float4`, not `half4`: that was the launch pictures' flash.
+       - PosterBoard died of SIGBUS reading back the ATX pictures it had written (8 times in 7 runs, `logs/110557-run.log`); it keeps PNG
+         now (no crash in `153757`, one run). `PhotosPosterProvider` asserts because it is shown no Metal device.
+       - Not solved: the magenta wallpaper in Safari and Settings (PaperBoardUI's own magenta under a picture that is not there), and
+         the black poster switcher. In Maps the plus sign in
          "Add" was missing in one tour (`logs/123132-run.log`) and there in the last (`logs/131615-run.log`).
      - Haptics: the same installed image (OpenGL ES) started with `fastboot oem run` played 6 taps and a vibration by its log, with
        sound on. Started standalone, that image's haptics are felt
