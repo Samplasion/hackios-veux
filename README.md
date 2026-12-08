@@ -1,3 +1,6 @@
+> **This branch (`veux`) is the port to the Redmi Note 11 Pro 5G / POCO X4 Pro 5G.** Its state, build and install notes are in
+> [docs/veux.md](docs/veux.md). Everything below is the README of the Moto G85 port it starts from, and its status table is not veux's.
+
 # HakiOS for Motorola Moto G85 5G (`malmo` / Qualcomm SM6375 Blair)
 
 > **Port of Apple's open-source Darwin XNU kernel (xnu-8796.121.2) and iOS 16.5 SpringBoard GUI to the Motorola Moto G85 5G**  

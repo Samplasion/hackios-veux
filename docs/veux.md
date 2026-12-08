@@ -1,6 +1,20 @@
 # Redmi Note 11 Pro 5G / POCO X4 Pro 5G (`veux`): port notes
 
-**Status (2026-12-06): standalone iOS 16.5 boots from UFS (`boot_b`) with persistent `/private/var`, 8-core big.LITTLE scheduling + cpufreq, Adreno 619 Metal/OpenGL ES + 650 MHz GPU + zero-copy DPU scanout + hardware OLED brightness, GT9896 touch + PMIC buttons, WCN3990 Wi-Fi (2.4 GHz + 5 GHz 802.11ac VHT80, autoconnect, status-bar signal bars), and clean hardware shutdown/power-off.** Every earlier bring-up note below is preserved in chronological order.
+**Status (2026-12-08, branch `veux`, last commit before this update `ae496467`).** iOS 16.5 starts from the phone's storage
+(`boot_b` and `darwin`) with no computer, and keeps `/private/var`. Each item's evidence is under "Order".
+
+| Part | State |
+| --- | --- |
+| CPU, GPU, display | 7 cores with cpufreq, Adreno 619 at 650 MHz, Metal for the window server, zero-copy scanout, hardware brightness |
+| Touch, buttons | work; contacts at the screen's edge not done (ios-sweet patch 0071) |
+| Storage, shutdown | root and data volume on `darwin`, clean power-off |
+| Wi-Fi | 2.4 and 5 GHz (VHT80), autoconnect, signal bars |
+| Battery | level and charging state (`battery=3`); a wall charger not tried |
+| Speakers | iOS sound plays in runs from the computer (`sound=4`); on again in the install script, not yet tried from `boot_b` |
+| Haptics | taps and vibrations (`haptic=15`), with short dropouts when the chip is restarted after a bus error |
+| Kernel panic with speakers and haptics | cause found (8 MB for register mappings, 8480 KB needed) and fixed in RAM runs; not yet tried from `boot_b` |
+| NanoUniverse (Astronomy wallpaper) shaders | compile; 15 of 17 fragment stages drew on the GPU in a test; not integrated |
+| Bluetooth, cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
 ## Hardware
 
@@ -13,7 +27,7 @@
 | Storage | UFS host `0x4804000` | Mu-Silicium `veux.dts` |
 | Touch | Goodix GT9896 (same chip as ios-sweet's `sweet`) | Mu-Silicium `veux.dts` |
 | Wi-Fi / BT | `qcom,wcn3990` over icnss (malmo's WCN3990 path) | Mu-Silicium `veux.dts` |
-| Audio | bolero + wcd937x/wcd938x codec; speaker amp `awinic,aw882xx_smartpa` or `foursemi,fs19xx` (unit-dependent) | Mu-Silicium `veux.dts` |
+| Audio | bolero + wcd937x/wcd938x codec; speaker amp `awinic,aw882xx_smartpa` or `foursemi,fs19xx` (unit-dependent); this phone: two AW88261 (chip ID `0x2113`) at `0x34`/`0x35` | Mu-Silicium `veux.dts`; `logs/122423-run.log` |
 | Haptics | Awinic AW8624 | Mu-Silicium `veux.dts` |
 | Other | IR blaster (`ir-spi-led`), Goodix fingerprint | Mu-Silicium `veux.dts` |
 | UEFI | Mu-Silicium `Platforms/Xiaomi/veuxPkg`: FD at `0x9FC00000` size `0x300000`, Android boot image header v3, gzip kernel, appended DTB | Mu-Silicium `Resources/Configs/veux.toml` |
@@ -462,12 +476,66 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        taken only from two reads alike and in range. Seen: 4046 of 4411 mAh, design 5000, 329 cycles.
      - Pitfall: the charger's bus gone to 3 s into the boot, its pins kept, hung the phone twice (`logs/230001-run.log`). 40 s
        in, with the pins put back after each use, it answers (`logs/230515-run.log`, `logs/230813-run.log`); which of the two
-       matters is not known. Until then the phone shows as unplugged. `battery=4` says each step and waits 8 s before it;
+       matters is not known. For those 40 s the phone shows as unplugged. `battery=4` says each step and waits 8 s before it;
        `battery=2` is the gauge alone.
      - On a computer's port the charger is held to 500 mA (register `00=08`) and the battery still loses 200-370 mA with the
        bolt shown. Its charge current is set to 448 mA (`04=07`); nothing is written to it. A wall charger: not tried yet.
-   - **Audio** (ADSP + bolero + wcd937x/wcd938x codec + speaker amp `aw882xx`/`fs19xx` on `i2c@4c90000`).
-   - **Haptics** (Awinic AW8624 at `0x5a` on `i2c@4a80000`).
+     - The hang is explained since (2026-12-07): UEFI, still running on core 0, reads the charger on the same bus some 1100
+       times a second (`logs/121332-run.log`). The kernel now asks the loader to stay off it for each use (`bus_hold` in
+       `xnuloader/loader.c`, `hakios_bus_take()` in `drivers/storage/hakios.ufs.c`), so loader and kernel must be of the same
+       build. The 40 s wait stays: with 10 s a standalone boot hung (`9ca5b2f5`, before the loader's change; not retried).
+   - **Speakers**: play in runs from the computer (2026-12-07, `drivers/audio/hakios.sound.c`, `hakios.speaker.c`, `adsp=1`):
+     two AW88261 on `i2c@4c90000` through GENI SE10, sound over SEC_MI2S from the ADSP. Needs the phone's
+     `/vendor/etc/aw882xx_acf.bin` in `fw-audio/` at build time (git-ignored).
+     - `sound=3`: a 1 kHz test tone for 3 s (`logs/122423-run.log`). `sound=4`: what iOS plays, at most 15 dB under Android's
+       level (`sound_below=120`, eighths of a dB, the default).
+     - A gap about 0.8 s into a sound is gone with a cushion before it (the user; `logs/124518-run.log`: 0 gaps, 0 underflows).
+   - **Haptics** (`haptic=15`, `drivers/haptic/hakios.haptic.c`): AW8624 at `0x5a`, bit-banged on gpio0/1, the gauge's bus
+     (`hakios_i2c0_lock()`), reset gpio2.
+     - It was given up on after two taps: the chip keeps a short under-voltage in its flags, with the battery at 4.2 V
+       (`logs/123416-run.log`). One that is gone 2 ms later is now ignored, as Awinic's driver goes on; over-current,
+       over-temperature and over-voltage still switch the motor off for the run.
+     - After a failed transfer the chip is restarted a second later. `haptic_drop=3` forces one failure as a test
+       (`logs/124815-run.log`): 4 restarts, 92 taps and 36 vibrations. Three of the restarts were real
+       (`0x04 <- 0x08 NOT ACKNOWLEDGED`): the cause is not known, and the motor is silent for about a second each time.
+   - **Kernel panic with speakers and haptics on: cause found, fixed in RAM runs** (2026-12-08; not yet run from `boot_b`).
+     The installed image with `haptic=15 sound=4` stopped about 80 s in with
+     `kmem_alloc(..., 1048576, 0x100021): failed with 3 @vm_kern.c:178` (`KERN_NO_SPACE`), in `hakios_speaker_prepare()`
+     mapping the pin controller (TLMM); a RAM run failed there on 512 KiB (`logs/120132-run.log.tmp`).
+     - Cause: `ml_io_map()` takes from an area of 8 MB (8192 KB) and never gives back. With the installed image's drivers and
+       `sound=4` the total is 8480 KB (`logs/103241-run.log`). Touch, battery, haptics and speakers each map the same 1 MiB of
+       TLMM, and the GPU driver maps 2 MiB of GCC.
+     - Fix: the area is 64 MB (`osfmk/arm/io_map.c`, in `xnu/hakios.patch`), and each mapping is logged with the total
+       (`io_map:` lines).
+     - Two runs of 130 s from a fresh restart with `modem=1 wifi=1 battery=3 adsp=1 haptic=15 sound=4` had no panic, and in
+       both the two amplifiers ran (`logs/102929-run.log`, `logs/103241-run.log`).
+     - Not explained: why some earlier runs with both on did not panic, and who asked for the 3 MiB that failed on 2026-12-06
+       (`logs/160618-run.log.tmp`).
+   - **Open: a second run without a restart hangs.** With the arguments above, `./xl run` in a loader that a run had just
+     returned to stopped in the first seconds, two times of two (`logs/102608-run.log.live`, `logs/103515-run.log.live`); the
+     second left the phone in Qualcomm's EDL mode. Not tried with the kernel from before the fix. Restart the phone before
+     each such run (`REBOOT=1`).
+   - The kernel keeps 607 characters of arguments and drops the rest without an error: `logs/102339-run.log` lost
+     `haptic=15 sound=4` that way. For `./xl run`, leave `serial_number=` out.
+   - **NanoUniverse's shaders** (the Astronomy wallpaper's, out of the IPSW, never committed):
+     - All 27 compile on the computer (`tools/air/corpus.py`).
+     - `rc.jobs.nanouniverse` (`logs/211815-run.log`): 15 of the 17 fragment stages drew on the Adreno 619 with `air_run`'s
+       made-up inputs. `globetrotter_globe_fsh` and `classic_luna_fsh` were refused (`air_run` binds no 3D textures). The
+       pixels were not compared with a reference, and the 10 vertex stages were not run.
+     - `userland/src/nanouniverse_metal_test.m` (`NANOUNIVERSE=1`, `rc.jobs.nanouniverse-metal`, `metal_nanouniverse=1`) draws
+       the `classic_sprite` pair through the Metal plug-in. Its one run (2026-12-07, about 21:48) gave no answer and no log, so it says
+       nothing about the test: it had no `bootcpu=7` (the loader cannot answer without it), and it used `../ca-share`,
+       whose library lacks `luma_boost_lph`, which made backboardd abort before (`logs/194114-run.log`). Use
+       `../ca-share-sim` and `metal.args`.
+   - **Poster switcher** (uncommitted, the user's experiment in `userland/src/inject_sb.c`): the hooks that kept the lock
+     screen's poster switcher and the app switcher's wallpaper overlay away now let them through. The hook is called
+     (`logs/135828-run.log`); how the switcher looks is not recorded.
+   - Pitfalls of the installed image (2026-12-07):
+     - `mk-veux-install.sh` packs whatever `userland/root.apfs` is there. A RAM build (no `FLASHBOOT=1`) or a test build
+       overwrites it: rebuild with the flash line in the script's header first.
+     - Any fastboot command within the loader's 10 s cancels the automatic start, a `getvar` too. Start it with
+       `fastboot oem run`, or leave the phone alone.
+     - A standalone boot leaves no log on the computer. To see one fail, repeat its arguments with `./xl run`.
    - **Bluetooth** (WCN3990 UART/IBS + BT bring-up).
    - **Cellular** (MPSS NAS/UIM/SIM/data path — modem already boots and responds to QMI).
    - **Touch edge calibration** (ios-sweet patch 0071), **NFC**, and **Camera**.
