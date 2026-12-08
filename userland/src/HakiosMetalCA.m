@@ -1561,6 +1561,36 @@ hm_ca_nearest(NSString *frag)
 	if (w == nil) {
 		return nil;
 	}
+	/*
+	 * White times a shape, and a picture times its quad's own edge (Isqr, the edge's smoothing), where the library has no such pair:
+	 * what Tcim does with the one input. Tmua's other variants sample a texture nobody bound for it.
+	 */
+	NSArray *two = [part(w, 8, want) componentsSeparatedByString:@"_"];
+
+	if ([part(w, 1, want) isEqualToString:@"Tmua"] && [two count] == 3) {
+		NSString *keep = [two[1] isEqualToString:@"Iwht"] ? two[2] : nil;
+
+		if (keep == nil && [two[2] isEqualToString:@"Isqr"]) {
+			NSString *head = [prefix stringByAppendingString:[want substringToIndex:[w rangeAtIndex:7].location]];
+			NSString *tail = [NSString stringWithFormat:@"_%@_Isqr", two[1]];
+
+			keep = two[1];
+			for (NSString *candidate in hm_ca_frag_vert) {
+				if ([candidate hasPrefix:head] && [candidate hasSuffix:tail]) {
+					keep = nil;
+					break;
+				}
+			}
+		}
+		if (keep != nil) {
+			want = [NSString stringWithFormat:@"%@_%@", [[want substringToIndex:[w rangeAtIndex:8].location]
+			    stringByReplacingOccurrencesOfString:@"Tmua" withString:@"Tcim"], keep];
+			w = [form firstMatchInString:want options:0 range:NSMakeRange(0, [want length])];
+			if (w == nil) {
+				return nil;
+			}
+		}
+	}
 	for (NSString *candidate in hm_ca_frag_vert) {
 		if (![candidate hasPrefix:prefix] || hm_ca_variants[candidate] == nil) {
 			continue;
@@ -1584,8 +1614,10 @@ hm_ca_nearest(NSString *frag)
 		BOOL plain = [haveT isEqualToString:@"Tcim"] || [haveT isEqualToString:@"Timg"];
 
 		if (![wantT isEqualToString:haveT]) {
-			same = same && plain && ([wantT isEqualToString:@"Tvdk"] || [wantT isEqualToString:@"Tvlt"] ||
-						 [wantT isEqualToString:@"Tcim"] || [wantT isEqualToString:@"Timg"]);
+			/* (and a colour matrix, Tc3. and Tc4., as the picture without it) */
+			same = same && ((plain && ([wantT isEqualToString:@"Tvdk"] || [wantT isEqualToString:@"Tvlt"] ||
+						   [wantT isEqualToString:@"Tcim"] || [wantT isEqualToString:@"Timg"])) ||
+					([haveT isEqualToString:@"Timg"] && ([wantT hasPrefix:@"Tc3"] || [wantT hasPrefix:@"Tc4"])));
 			cost += 80 + ([haveT isEqualToString:@"Tcim"] ? 0 : 5);
 		}
 		/* the blend: the same, or left out (TcimBdsoA2Xhf_Icir as TcimA2Xhf_Icir: the circle drawn, its darkening lost) */
@@ -1611,11 +1643,15 @@ hm_ca_nearest(NSString *frag)
 			NSString *(^kind)(NSString *) = ^NSString *(NSString *in) {
 				return [in length] >= 4 ? [in substringWithRange:NSMakeRange(1, 3)] : in;
 			};
-			BOOL (^analytic)(NSString *) = ^BOOL(NSString *in) {
-				return [@[@"cir", @"sqr", @"sup"] containsObject:kind(in)];
+			/* what an input reads: a texture, or (a shape, a constant, the target, an attachment fetched: M0, M1) none */
+			NSString *(^source)(NSString *) = ^NSString *(NSString *in) {
+				NSString *m = [in containsString:@"M0"] ? @"M0" : [in containsString:@"M1"] ? @"M1" : @"";
+
+				return [m length] != 0 || [@[@"cir", @"sqr", @"sup", @"uec", @"clr", @"wht", @"dst"] containsObject:kind(in)] ?
+				    [kind(in) stringByAppendingString:m] : @"texture";
 			};
 
-			if (![kind(wantIn[i]) isEqualToString:kind(haveIn[i])] && (analytic(wantIn[i]) || analytic(haveIn[i]))) {
+			if (![source(wantIn[i]) isEqualToString:source(haveIn[i])]) {
 				same = NO;
 			}
 			/*
@@ -1628,16 +1664,26 @@ hm_ca_nearest(NSString *frag)
 				return [@[@"alp", @"red", @"grn", @"blu"] containsObject:kind(in)];
 			};
 
-			if (channel(haveIn[i]) && !channel(wantIn[i])) {
+			NSString *asked = kind(wantIn[i]), *given = kind(haveIn[i]);
+
+			if (channel(haveIn[i]) && !channel(wantIn[i]) && ![asked isEqualToString:@"sr1"]) {     /* (sr1: red, red, red, 1) */
 				same = NO;
 			}
-			if ([kind(wantIn[i]) isEqualToString:@"sxr"] && ![kind(haveIn[i]) isEqualToString:@"sxr"] && ![kind(haveIn[i]) isEqualToString:@"sar"]) {
-				cost += 200;
+			/* another order of the channels: after everything else, the near ones first */
+			if ([source(wantIn[i]) isEqualToString:@"texture"] && ![asked isEqualToString:given] &&
+			    !([asked isEqualToString:@"sxr"] && [given isEqualToString:@"sar"])) {
+				cost += [@[@"sr1red", @"redsrg", @"grnred"] containsObject:[asked stringByAppendingString:given]] ? 100 : 200;
+			}
+			/* what is done to the coordinates (a clamp, tiles, a gradient, a lookup, a box filter) reads uniforms: not if not asked for */
+			for (NSString *how in @[@"Ccl", @"Ctl", @"Crd", @"Clm", @"Fbx"]) {
+				if ([haveIn[i] containsString:how] && ![wantIn[i] containsString:how]) {
+					same = NO;
+				}
 			}
 			/*
 			 * A colour conversion (N3O...: the image's colour space to the screen's, its numbers in a buffer laid out for
-			 * those steps) is never another one's stand-in, and one with features added (hfcx for hf) comes after the
-			 * plain sample: an application's launch picture, IxrgN3Oc3c4nlXq, was drawn with hfcx's and with
+			 * those steps) is never another one's stand-in, nor is the same one with the flag c for one without: c is the
+			 * function _cpf, whose buffer(4) is float4 where _cph's is half4. The plain sample is: an application's launch picture, IxrgN3Oc3c4nlXq, was drawn with hfcx's and with
 			 * IxrgN3Oc3mtc4Xq and flashed blue, red, black and magenta (veux, logs/121822-run.log). The plain sample
 			 * leaves the conversion out: the picture's own numbers, a little less or more saturated.
 			 */
@@ -1649,11 +1695,9 @@ hm_ca_nearest(NSString *frag)
 			NSString *haveConversion = conversion(haveIn[i]);
 
 			if ([haveConversion length] != 0) {
-				if (![haveConversion isEqualToString:conversion(wantIn[i])]) {
+				if (![haveConversion isEqualToString:conversion(wantIn[i])] ||
+				    [haveFlags containsString:@"c"] != [wantFlags containsString:@"c"]) {
 					same = NO;
-				}
-				for (NSUInteger k = 0; k < [haveFlags length]; k++) {
-					cost += [wantFlags rangeOfString:[haveFlags substringWithRange:NSMakeRange(k, 1)]].location == NSNotFound ? 200 : 0;
 				}
 			}
 			/* (an input that does more than was asked for last: IsrcN3Oc3mtc4 is a colour matrix, not a plain sample) */
@@ -1691,7 +1735,7 @@ hm_ca_nearest(NSString *frag)
 	@synchronized (told) {
 		if (told[frag] == nil) {
 			told[frag] = @YES;
-			hm_print("CoreAnimation's %s is not in the library: %s stands in for it%s\n", [want UTF8String],
+			hm_print("CoreAnimation's %s is not in the library: %s stands in for it%s\n", [[frag substringFromIndex:[prefix length]] UTF8String],
 				 best != nil ? [[best substringFromIndex:[prefix length]] UTF8String] : "nothing of the same kind",
 				 best != nil && bestDroppedBlend ? " (hardware source-over blend)" : "");
 		}
@@ -4883,6 +4927,10 @@ static uint8_t hm_clamp8(float v) { return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_
 	}
 	IOSurfaceUnlock(_iosurface, kIOSurfaceLockReadOnly, NULL);
 	_shadowSeed = seed;
+	if (hm_fps_on() && hm_now() - began > 0.01) {
+		hm_print("fps: a slow copy of a surface: %lux%lu, ycbcr %u, %.0f ms\n", (unsigned long)IOSurfaceGetWidth(_iosurface),
+			 (unsigned long)IOSurfaceGetHeight(_iosurface), (unsigned)_ycbcr, (hm_now() - began) * 1e3);
+	}
 	hm_fps_shadow(YES, hm_now() - began);
 }
 
