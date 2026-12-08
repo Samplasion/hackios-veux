@@ -1619,6 +1619,22 @@ hm_ca_nearest(NSString *frag)
 				same = NO;
 			}
 			/*
+			 * Nor one channel of a texture (its alpha, red, green or blue, for a mask) for its colours: a screenshot opened in
+			 * Photos is TimgA2Xhf_Isxr, got _Ialp, and was drawn in grey (veux, logs/133244-run.log). Isxr is a picture whose
+			 * bytes are alpha, red, green, blue: with Ixrg the alpha came out as blue (logs/134529-run.log). Isar is the same
+			 * order with the alpha, which such a picture has at 1.
+			 */
+			BOOL (^channel)(NSString *) = ^BOOL(NSString *in) {
+				return [@[@"alp", @"red", @"grn", @"blu"] containsObject:kind(in)];
+			};
+
+			if (channel(haveIn[i]) && !channel(wantIn[i])) {
+				same = NO;
+			}
+			if ([kind(wantIn[i]) isEqualToString:@"sxr"] && ![kind(haveIn[i]) isEqualToString:@"sxr"] && ![kind(haveIn[i]) isEqualToString:@"sar"]) {
+				cost += 200;
+			}
+			/*
 			 * A colour conversion (N3O...: the image's colour space to the screen's, its numbers in a buffer laid out for
 			 * those steps) is never another one's stand-in, and one with features added (hfcx for hf) comes after the
 			 * plain sample: an application's launch picture, IxrgN3Oc3c4nlXq, was drawn with hfcx's and with

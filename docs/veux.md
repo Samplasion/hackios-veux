@@ -11,7 +11,7 @@
 | Wi-Fi | 2.4 and 5 GHz (VHT80), autoconnect, signal bars |
 | Battery | level and charging state (`battery=3`); a wall charger not tried |
 | Speakers | iOS sound plays, from `boot_b` too (`sound=4`, the user, 2026-12-08) |
-| Haptics | taps and vibrations (`haptic=15`), from `boot_b` too with sound on (OpenGL ES image, the user, 2026-12-08); not felt in the Metal image before it; short dropouts when the chip is restarted after a bus error |
+| Haptics | taps and vibrations (`haptic=15`), with sound on and with either renderer; they died away in use, a fix is in (step 6), to be tried from `boot_b` |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
 | Bluetooth, cellular, NFC, camera | not done (the modem boots and answers QMI) |
@@ -558,11 +558,21 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
          249, and nothing was compiled (`logs/131328-run.log` against `logs/123132-run.log`). The first use of something new is still slow once.
          With flipping, scanout, Wi-Fi, modem, sound and haptics on: 110 s, no panic, no refused draw (`logs/131925-run.log`). Not
          compared with OpenGL ES by eye yet.
-       - Not looked at: the grey screenshot in Photos, the magenta wallpaper in Safari and Settings. In Maps the plus sign in
+       - A screenshot opened in Photos was grey: its pixels are alpha first (`Isxr`), and the stand-in sampled the alpha alone. With
+         `Isar`, the same order, the colours are right (`logs/134901-run.log`).
+       - From `boot_b` (the user, the image before this fix): the dock no longer flashes, still less smooth than OpenGL ES, and now and
+         then a black or white flicker with an edge from top left to bottom right. Two triangles make a rectangle with such an edge;
+         the cause is not known.
+       - Not looked at: the magenta wallpaper in Safari and Settings. In Maps the plus sign in
          "Add" was missing in one tour (`logs/123132-run.log`) and there in the last (`logs/131615-run.log`).
      - Haptics: the same installed image (OpenGL ES) started with `fastboot oem run` played 6 taps and a vibration by its log, with
        sound on. Started standalone, that image's haptics are felt
-       and it is as smooth as before Metal (the user). Why they were not felt in the Metal image is not known.
+       and it is as smooth as before Metal (the user). In the Metal image they were not felt twice,
+       but a run from the computer has them with either renderer (the user, `logs/133244-run.log`, `logs/133503-run.log`). In both the
+       gauge held the data line low past the three quick tries, and the motor was given up on and started again. From the
+       tenth such restart of a run on it was silent for 10 s each time, not 1: likely what was met in use. Now a read is tried
+       for some 20 ms, and a motor that worked for a minute starts the count again: 7 of 7 taps with the line held 6 times
+       (`logs/133846-run.log`).
      - So the install script leaves Metal out again (OpenGL ES); `METAL=1 tools/mk-veux-install.sh` puts it in.
      - Once a standalone start has begun, the loader did not answer `oem log` (2026-12-08). For a log of the installed kernel, start
        it with `fastboot oem run`.
