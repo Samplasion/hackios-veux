@@ -619,8 +619,8 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        surfaces are read; a device buffer an AIR kernel leaves unbound reads as 0. The photo poster's editor then shows the picture
        (it was green). Its Two-tone and Watercolor styles work since a surface of a program's own memory is read through a
        copy and a colour target may be sampled (`201837`, by the user's report). Not yet: both previews after Done, and the saved
-       wallpaper, are black, with nothing refused. A guess, not tested: a second texture over a surface is copied from it when it is
-       bound, which may be before the command buffer that writes the first one has put its rows back. The host tests of
+       wallpaper, are black, with nothing refused. Ruled out (`211200`, still black): copies that blits and
+       views never wrote back, and one taken while another command buffer still wrote the surface, both mended. The host tests of
        `hakios-metal` were not run for this: they need a Mesa tree for the host that is not here.
      - `PosterBoard` got SIGBUS on the first page of a picture it mapped right after writing it; it reads the file now
        (`inject_app.c`). Why the mapping fails is not known. The poster switcher is still black, with no crash.
@@ -647,6 +647,7 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        the packets get small, as encoded silence is. `mediaserverd` reports 259 overloads in 80 s of sound ("the driver taking too
        long", "HAL client proc exceeding io cycle budget"): its audio thread is late. Why is not known, nor whether that is
        what silences it: the overloads are as many while it sounds. The HAL's clock is `mach_absolute_time`, not the controller's.
+       In `211200` it fell silent after some 13 s, overloads from the start; the speakers played too shortly to compare.
      - AirDrop needs AWDL (`awdl0`, `wifip2pd`), which nothing here provides.
      - Sound: Apple's `BTAudioHALPlugin.driver`, out of the IPSW, is in the small image's `/hal` with `BT=1`, as in that port. It
        does no harm to the phone's speakers.

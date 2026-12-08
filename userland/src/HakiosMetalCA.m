@@ -544,6 +544,7 @@ _Static_assert(sizeof(struct MTLTargetDeviceArch) == 24 && __builtin_offsetof(st
 - (void)hakiosSetIOSurface:(IOSurfaceRef)surface plane:(NSUInteger)plane;
 - (void)hakiosShadow:(IOSurfaceRef)surface plane:(NSUInteger)plane;
 - (BOOL)hakiosIsShadow;
+- (HakiosMetalTexture *)hakiosRoot;   /* the texture whose memory a view is of, or itself */
 - (BOOL)hakiosIsTurned;
 - (void)hakiosTurnInto:(hakios_metal_cb *)cb;
 - (void)hakiosSetTurned:(hakios_metal_texture *)surface rotation:(unsigned)rotation;
@@ -1252,6 +1253,7 @@ HM_REFUSES_OUT_LOUD
 - (void)hakiosTurnAtCommit:(id)texture;
 - (hakios_metal_cb *)hakiosCommandBuffer;
 - (double)hakiosCreatedAt;
+- (BOOL)hakiosCommitted;
 @end
 
 /* A parallel render encoder: one pass whose draws come from several sub-encoders, filled on any thread in any order and
@@ -4785,7 +4787,8 @@ HM_REFUSES_OUT_LOUD
  * layout. The copy is made again whenever the surface's seed has moved, which IOSurface does on every unlock after a
  * write, at the moment the texture is bound for a draw -- so a draw sees the surface as it was when the draw was encoded,
  * which is what a sample of a surface another program is still writing could show anyway. */
-- (BOOL)hakiosIsShadow { return _shadow; }
+- (BOOL)hakiosIsShadow { return _parent != nil ? [_parent hakiosIsShadow] : _shadow; }
+- (HakiosMetalTexture *)hakiosRoot { return _parent != nil ? [_parent hakiosRoot] : self; }
 
 /* the rows a copy is of: the surface's, or those of its plane */
 static uint8_t *
@@ -5621,6 +5624,99 @@ HM_REFUSES_OUT_LOUD
  * The command buffer: hakios-metal's, with Metal's handlers and slot bookkeeping around it
  * ============================================================================================================ */
 
+/*
+ * A surface used through a copy of its rows (-hakiosShadow:), by a draw, a kernel or a blit: the copy as the surface is now,
+ * and, for a use that writes, what was written back into the surface once the command buffer is done.
+ *
+ * Each texture over a surface has a copy of its own, so one bound while another's writes are still with the GPU would be
+ * made of the surface from before them. The writes not yet back are kept in hm_writing, and an application waits here for
+ * those of a committed command buffer. Not the window server: it draws one surface in parts through several textures,
+ * which merge (-hakiosWriteBackShadow), and a wait there is a late frame.
+ */
+static pthread_mutex_t hm_writing_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct {
+	HakiosMetalCommandBuffer *cb;   /* not retained: it goes from here when it completes, or when it goes uncommitted */
+	HakiosMetalTexture *texture;    /* retained by the completion handler */
+	uint32_t surface;
+	NSUInteger plane;
+} hm_writing[64];
+#define HM_WRITING (sizeof(hm_writing) / sizeof(hm_writing[0]))
+
+static void
+hm_writing_done(HakiosMetalCommandBuffer *cb, HakiosMetalTexture *texture)      /* texture nil: all of cb's */
+{
+	pthread_mutex_lock(&hm_writing_lock);
+	for (unsigned i = 0; i < HM_WRITING; i++) {
+		if (hm_writing[i].cb == cb && (texture == nil || hm_writing[i].texture == texture)) {
+			memset(&hm_writing[i], 0, sizeof(hm_writing[i]));
+		}
+	}
+	pthread_mutex_unlock(&hm_writing_lock);
+}
+
+static void
+hm_shadow_use(id used, HakiosMetalCommandBuffer *cb, BOOL writes)
+{
+	static int window_server = -1;
+
+	if (used == nil || ![used isKindOfClass:[HakiosMetalTexture class]] || ![(HakiosMetalTexture *)used hakiosIsShadow]) {
+		return;
+	}
+	if (window_server < 0) {
+		window_server = strcmp(getprogname(), "backboardd") == 0;
+	}
+	HakiosMetalTexture *texture = [(HakiosMetalTexture *)used hakiosRoot];
+	const uint32_t surface = IOSurfaceGetID([texture iosurface]);
+	const NSUInteger plane = [texture iosurfacePlane];
+
+	for (unsigned i = 0; i < HM_WRITING && !window_server; i++) {
+		HakiosMetalCommandBuffer *earlier = nil;
+
+		pthread_mutex_lock(&hm_writing_lock);
+		if (hm_writing[i].cb != nil && hm_writing[i].surface == surface && hm_writing[i].plane == plane && hm_writing[i].texture != texture) {
+			if (hm_writing[i].cb == cb) {
+				HM_ONCE("a surface is written and then used through two textures in one command buffer: the second sees it as it "
+					"was before\n");
+			} else if ([hm_writing[i].cb hakiosCommitted]) {
+				earlier = [hm_writing[i].cb retain];
+			}
+		}
+		pthread_mutex_unlock(&hm_writing_lock);
+		if (earlier != nil) {
+			HM_ONCE("a surface another command buffer still writes is waited for\n");
+			[earlier waitUntilCompleted];
+			[earlier release];
+		}
+	}
+	[texture hakiosRefreshShadow];
+	if (!writes) {
+		return;
+	}
+	pthread_mutex_lock(&hm_writing_lock);
+	for (unsigned i = 0; i < HM_WRITING; i++) {
+		if (hm_writing[i].cb == cb && hm_writing[i].texture == texture) {
+			pthread_mutex_unlock(&hm_writing_lock);
+			return;         /* it goes back once, when the buffer is done */
+		}
+	}
+	for (unsigned i = 0; i < HM_WRITING; i++) {
+		if (hm_writing[i].cb == nil) {
+			hm_writing[i].cb = cb;
+			hm_writing[i].texture = texture;
+			hm_writing[i].surface = surface;
+			hm_writing[i].plane = plane;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&hm_writing_lock);
+	[texture retain];
+	[cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+		[texture hakiosWriteBackShadow];
+		hm_writing_done((HakiosMetalCommandBuffer *)done, texture);
+		[texture release];
+	}];
+}
+
 @implementation HakiosMetalCommandBuffer
 
 /* _MTLCommandBuffer declares conformance to nothing, and MPSCommandBufferImageCache tests conformsToProtocol: before it
@@ -5678,6 +5774,7 @@ HM_REFUSES_OUT_LOUD
 
 - (void)dealloc
 {
+	hm_writing_done(self, nil);
 	[self hakiosPaySlot];
 	if (_cb != NULL) {
 		hakios_metal_cb_free(_cb);   /* one in flight is waited for inside; one completed is not */
@@ -6018,16 +6115,7 @@ hm_shadow_targets(MTLRenderPassDescriptor *d, id<MTLCommandBuffer> cb)
 		if (t == nil || ![t isKindOfClass:[HakiosMetalTexture class]] || ![(HakiosMetalTexture *)t hakiosIsShadow]) {
 			continue;
 		}
-		[(HakiosMetalTexture *)t hakiosRefreshShadow];
-		{
-			HakiosMetalTexture *drawn = [(HakiosMetalTexture *)t retain];
-
-			[cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
-				(void)done;
-				[drawn hakiosWriteBackShadow];
-				[drawn release];
-			}];
-		}
+		hm_shadow_use(t, (HakiosMetalCommandBuffer *)cb, YES);
 	}
 }
 
@@ -6871,6 +6959,8 @@ hm_completed(hakios_metal_cb *cb, void *context)
 	/* committed: hakios_metal_cb_commit returned with it scheduled, so there is nothing left to wait for */
 }
 
+- (BOOL)hakiosCommitted { return _committed; }
+
 - (void)waitUntilCompleted
 {
 	if (!_committed) {
@@ -7168,6 +7258,8 @@ hm_blit_texture(hakios_metal_cb *cb, id object, const char *what)
 		hakios_metal_cb_refuse(cb, why);
 		return;
 	}
+	hm_shadow_use(sourceTexture, _commandBuffer, NO);
+	hm_shadow_use(destinationTexture, _commandBuffer, YES);
 	if (hakios_metal_cb_blit(cb, from, (unsigned)sourceLevel, (unsigned)sourceOrigin.x, (unsigned)sourceOrigin.y, (unsigned)sourceSize.width,
 				 (unsigned)sourceSize.height, to, (unsigned)destinationLevel, (unsigned)destinationOrigin.x,
 				 (unsigned)destinationOrigin.y, (unsigned)sourceSize.width, (unsigned)sourceSize.height, 0) != 0) {
@@ -7289,6 +7381,7 @@ hm_rows_texture(HakiosMetalBlitCommandEncoder *self, hakios_metal_cb *cb, hakios
 	if (to == NULL) {
 		return;
 	}
+	hm_shadow_use(destinationTexture, _commandBuffer, YES);
 	/* a layer of an array or cube, or planes of a 3D texture: the processor copies them out of the buffer's shared memory
 	 * when the copy is encoded, as for block formats below -- the 2D copy writes one 2D image, and Resident Evil 4 fills
 	 * its 64-layer and 3D tables so */
@@ -7398,6 +7491,7 @@ hm_rows_texture(HakiosMetalBlitCommandEncoder *self, hakios_metal_cb *cb, hakios
 	if (from == NULL) {
 		return;
 	}
+	hm_shadow_use(sourceTexture, _commandBuffer, NO);
 	if (to == NULL) {
 		hakios_metal_cb_refuse(cb, "a texture-to-buffer copy named a buffer that is not this device's");
 		return;
@@ -7617,15 +7711,7 @@ hm_rows_texture(HakiosMetalBlitCommandEncoder *self, hakios_metal_cb *cb, hakios
 	_textures[index] = texture;
 	/* a surface read through a copy: the copy as the surface is now, and what a kernel writes back into the surface
 	 * once the command buffer is done */
-	[(HakiosMetalTexture *)texture hakiosRefreshShadow];
-	if ([(HakiosMetalTexture *)texture hakiosIsShadow] && ([(HakiosMetalTexture *)texture usage] & MTLTextureUsageShaderWrite) != 0) {
-		HakiosMetalTexture *written = [(HakiosMetalTexture *)texture retain];
-		[_commandBuffer addCompletedHandler:^(id<MTLCommandBuffer> cb) {
-			(void)cb;
-			[written hakiosWriteBackShadow];
-			[written release];
-		}];
-	}
+	hm_shadow_use(texture, _commandBuffer, ([(HakiosMetalTexture *)texture usage] & MTLTextureUsageShaderWrite) != 0);
 	if (texture != nil && index + 1 > _highestTexture) {
 		_highestTexture = (unsigned)index + 1;
 	}
@@ -8334,7 +8420,7 @@ hm_spec_off(void)
 	[texture retain];
 	[table[index] release];
 	table[index] = texture;
-	[(HakiosMetalTexture *)texture hakiosRefreshShadow];
+	hm_shadow_use(texture, _commandBuffer, NO);
 	if (texture != nil && index + 1 > *highest) {
 		*highest = (unsigned)index + 1;
 	}
