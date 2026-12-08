@@ -378,11 +378,19 @@ hakios_metal_texture* hakios_metal_texture_new(hakios_metal_device* d, unsigned 
 
 unsigned hakios_metal_texture_levels(hakios_metal_texture* t) { return t->texture->levels(); }
 
+// Metal's number as a format served. The extended-range ten-bit pair, BGR10_XR (554) and BGR10_XR_sRGB (555), is Apple's
+// GPUs' own and no A6xx unit has it; it is served as BGRA8Unorm and BGRA8Unorm_sRGB, of the same 32 bits a pixel: cut to
+// 0..1, eight bits a colour. The kernel makes a 'w30r' surface as 'BGRA' too (MiniIOSurface.cpp), so whoever reads the
+// surface reads what was drawn.
+static PixelFormat formatOf(unsigned number) {
+    return number == 554 ? PixelFormat::kBGRA8Unorm : number == 555 ? PixelFormat::kBGRA8UnormSrgb : PixelFormat(number);
+}
+
 hakios_metal_texture* hakios_metal_texture_new_3d(hakios_metal_device* d, unsigned pixelFormat, unsigned width, unsigned height, unsigned depth,
                                                   unsigned usage) {
     TextureDesc desc;
     desc.type = TextureType::k3D;
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.depth = depth;
@@ -402,7 +410,7 @@ hakios_metal_texture* hakios_metal_texture_new_array(hakios_metal_device* d, uns
                                                      unsigned usage) {
     TextureDesc desc;
     desc.type = TextureType::k2DArray;
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.depth = layers;
@@ -422,7 +430,7 @@ hakios_metal_texture* hakios_metal_texture_new_layers(hakios_metal_device* d, un
                                                       unsigned layers, unsigned usage) {
     TextureDesc desc;
     desc.type = TextureType(type);
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.depth = layers;
@@ -442,7 +450,7 @@ hakios_metal_texture* hakios_metal_texture_new_layered(hakios_metal_device* d, u
                                                        unsigned layers, unsigned levels, unsigned usage) {
     TextureDesc desc;
     desc.type = TextureType(type);
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.depth = layers;
@@ -462,7 +470,7 @@ hakios_metal_texture* hakios_metal_texture_new_layered(hakios_metal_device* d, u
 hakios_metal_texture* hakios_metal_texture_new_cube(hakios_metal_device* d, unsigned pixelFormat, unsigned size, unsigned usage) {
     TextureDesc desc;
     desc.type = TextureType::kCube;
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = desc.height = size;
     desc.depth = 6;
     desc.usage = usage;
@@ -481,7 +489,7 @@ hakios_metal_texture* hakios_metal_texture_new_multisample(hakios_metal_device* 
                                                           unsigned usage) {
     TextureDesc desc;
     desc.type = TextureType::k2DMultisample;
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.samples = samples;
@@ -525,7 +533,7 @@ hakios_metal_texture* hakios_metal_texture_new_levels(hakios_metal_device* d, un
     TextureDesc desc;
     desc.mipLevels = levels;
     desc.type = TextureType(type);           // Metal's own numbers, as the header says: an unknown one is refused by name
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.usage = usage;
@@ -547,7 +555,7 @@ unsigned hakios_metal_texture_origin(hakios_metal_texture* t) {
 
 hakios_metal_texture* hakios_metal_texture_new_compressed(hakios_metal_device* d, unsigned pixelFormat, unsigned width, unsigned height, unsigned usage) {
     TextureDesc desc;
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.usage = usage;
@@ -571,7 +579,7 @@ hakios_metal_texture* textureOverSurface(hakios_metal_device* d, unsigned surfac
         return nullptr;
     }
     TextureDesc desc;
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.usage = usage;
@@ -602,7 +610,7 @@ hakios_metal_texture* hakios_metal_texture_new_buffer(hakios_metal_buffer* b, un
                                                       uint64_t offset, uint64_t bytesPerRow) {
     TextureDesc desc;
     desc.type = TextureType(type);
-    desc.format = PixelFormat(pixelFormat);
+    desc.format = formatOf(pixelFormat);
     desc.width = width;
     desc.height = height;
     desc.usage = usage;
@@ -620,7 +628,7 @@ hakios_metal_texture* hakios_metal_texture_new_buffer(hakios_metal_buffer* b, un
 hakios_metal_texture* hakios_metal_texture_new_view(hakios_metal_texture* t, unsigned pixelFormat, unsigned type, unsigned baseLevel, unsigned levels,
                                                     unsigned baseSlice, unsigned slices) {
     std::string why;
-    std::shared_ptr<Texture> v = Texture::view(t->texture, PixelFormat(pixelFormat), TextureType(type), baseLevel, levels, baseSlice, slices, &why);
+    std::shared_ptr<Texture> v = Texture::view(t->texture, formatOf(pixelFormat), TextureType(type), baseLevel, levels, baseSlice, slices, &why);
     if (v == nullptr) {
         failed(why);
         return nullptr;
@@ -648,7 +656,7 @@ int hakios_metal_texture_plan_bytes(unsigned type, unsigned pixelFormat, unsigne
                                     unsigned usage, uint64_t* bytes) {
     TextureDesc d;
     d.type = TextureType(type);
-    d.format = PixelFormat(pixelFormat);
+    d.format = formatOf(pixelFormat);
     d.width = width;
     d.height = height;
     d.depth = depth;
@@ -682,7 +690,7 @@ unsigned hakios_metal_texture_type(hakios_metal_texture* t) { return unsigned(t-
 unsigned hakios_metal_texture_usage(hakios_metal_texture* t) { return t->texture->usage(); }
 unsigned hakios_metal_texture_bytes_per_pixel(hakios_metal_texture* t) { return t->texture->info().bytesPerPixel; }
 int hakios_metal_format_block(unsigned pixelFormat, unsigned* blockW, unsigned* blockH, unsigned* bytes) {
-    const FormatInfo* f = formatInfo(PixelFormat(pixelFormat));
+    const FormatInfo* f = formatInfo(formatOf(pixelFormat));
     if (f == nullptr) {
         failed("pixel format " + std::to_string(pixelFormat) + ": not one of the formats served");
         return 0;
@@ -1110,7 +1118,7 @@ int hakios_metal_cb_dispatch(hakios_metal_cb* cb, hakios_metal_kernel* k, const 
 
 static hakios_metal_program* programOf(std::shared_ptr<CompiledStage> vs, std::shared_ptr<CompiledStage> fs, unsigned colorPixelFormat) {
     std::string why;
-    std::unique_ptr<CompiledProgram> p = linkProgram(std::move(vs), std::move(fs), PixelFormat(colorPixelFormat), &why);
+    std::unique_ptr<CompiledProgram> p = linkProgram(std::move(vs), std::move(fs), formatOf(colorPixelFormat), &why);
     if (p == nullptr) {
         failed(why);
         return nullptr;
@@ -1167,7 +1175,7 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
         failed(why);
         return nullptr;
     }
-    std::unique_ptr<CompiledProgram> p = linkProgram(base->program->vs, std::move(fs), PixelFormat(base->color), &why);
+    std::unique_ptr<CompiledProgram> p = linkProgram(base->program->vs, std::move(fs), formatOf(base->color), &why);
     if (p == nullptr) {
         failed(why);
         return nullptr;

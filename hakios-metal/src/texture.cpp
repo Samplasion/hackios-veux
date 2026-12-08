@@ -967,6 +967,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
         {0x52474241u, 4},   // 'RGBA'
         {0x4c413038u, 2},   // 'LA08'
         {0x4c303038u, 1},   // 'L008'
+        {0x41303038u, 1},   // 'A008': alpha alone (the Earth poster's mask, drawn as R8Unorm)
         {0x4c303068u, 2},   // 'L00h': one half
         {0x4c303066u, 4},   // 'L00f': one float
         {0x32433068u, 4},   // '2C0h': two halves
@@ -985,7 +986,7 @@ std::shared_ptr<Texture> Texture::wrapSurface(Gpu& gpu, uint32_t surfaceId, cons
     const bool rowFits = uint64_t(desc.width) * info->bytesPerPixel <= uint64_t(s.width) * surfaceBytes;
     if (s.pixelFormat != 0 && !(surfaceBytes != 0 && plainColour && (info->bytesPerPixel == surfaceBytes || (info->bytesPerPixel > surfaceBytes && rowFits)))) {
         refuse(why, name + "'s pixel format " + n(s.pixelFormat) + " is not " + info->name + "'s: a surface is read in a colour format of the bytes a "
-                        "pixel its FourCC names ('BGRA' and 'RGBA' 4, 'LA08' and 'L00h' 2, 'L008' 1, 'L00f' 4, 'RGhA' 8, 'RGfA' 16 ...)");
+                        "pixel its FourCC names ('BGRA' and 'RGBA' 4, 'LA08' and 'L00h' 2, 'L008' and 'A008' 1, 'L00f' 4, 'RGhA' 8, 'RGfA' 16 ...)");
         return nullptr;
     }
     // the rows: RB_MRT_PITCH and TEX_CONST_2's pitch are in 64-byte units and the RB/TP want the start 64-aligned

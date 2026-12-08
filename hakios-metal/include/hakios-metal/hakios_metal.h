@@ -57,7 +57,7 @@ enum hakios_metal_resource_kind {
  * numbers (MTLTexture.h, MTLPixelFormat.h, MTLSampler.h, MTLDepthStencil.h), so the plug-in hands them through. What
  * is served: type 2 (2D), one level, one slice, formats 10 (R8Unorm), 30 (RG8Unorm), 53 (R32Uint), 55 (R32Float),
  * 70 (RGBA8Unorm), 71 (RGBA8Unorm_sRGB), 80 (BGRA8Unorm), 81 (BGRA8Unorm_sRGB), 115 (RGBA16Float), 123 (RGBA32Uint),
- * 125 (RGBA32Float); usage bits 1 (shader read) and 2 (shader write). Anything else: NULL with the reason. */
+ * 125 (RGBA32Float), and 554 and 555 (BGR10_XR, _sRGB) as 80 and 81; usage bits 1 (shader read) and 2 (shader write). Anything else: NULL with the reason. */
 typedef struct hakios_metal_texture hakios_metal_texture;
 typedef struct hakios_metal_sampler hakios_metal_sampler;
 

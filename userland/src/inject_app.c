@@ -451,7 +451,14 @@ watched_array_add(id self, SEL cmd, id object)
 {
 	if (object == NULL) {
 		char line[256];
-		int n = snprintf(line, sizeof(line), "hakios: %s: caught nil in addObject:, ignored\n", who);
+		void *frames[8];
+		int count = backtrace(frames, 8);
+		int n = snprintf(line, sizeof(line), "hakios: %s: caught nil in addObject:, ignored; called from", who);
+
+		for (int i = 1; i < count && n > 0 && n < (int)sizeof(line) - 24; i++) {     /* (addresses as in the cache's file) */
+			n += snprintf(line + n, sizeof(line) - (size_t)n, " %#lx", (unsigned long)((uintptr_t)frames[i] - slide));
+		}
+		n += snprintf(line + n, sizeof(line) - (size_t)n, "\n");
 		say(line, (size_t)(n > 0 ? n : 0));
 		return;
 	}

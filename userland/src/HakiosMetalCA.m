@@ -3,7 +3,7 @@
  * at eb9fdf5), the one that serves CoreAnimation's window server, with what this tree adds for it: CoreAnimation's
  * shaders chosen by pipeline (hm_bitcode_for()), QuartzCore's pipeline library given a default.metallib, stand-ins for
  * functions the library lacks (hm_stand_ins), and the device shown to the window server alone (metal_all=1: all;
- * metal_nanouniverse=1: the NanoUniverse test client only).
+ * metal_nanouniverse=1: NanoUniverse's test client and the Earth poster, AegirPoster, as well).
  * Built instead of hakios-metal's plug-in with METAL_PLUGIN=ca (userland/build.sh); the library it needs comes from
  * tools/ca-metallib.py.
  */
@@ -2404,7 +2404,7 @@ hm_boot_arg_set(const char *what)
 	/* (hakios) the window server alone is shown the device: every other client of this image's Metal (SpringBoard
 	 * through SiriUICore, mediaserverd, ...) finds pipeline libraries made for Apple's GPUs with no default.metallib
 	 * beside them and aborts, while without a device it takes the road it takes today. Boot-arg metal_all=1: all;
-	 * metal_nanouniverse=1: only nanouniverse_metal_test as well. */
+	 * metal_nanouniverse=1: nanouniverse_metal_test and AegirPoster as well. */
 	{
 		static int all = -1, nanouniverse = -1;
 		char args[1024] = "";
@@ -2421,13 +2421,15 @@ hm_boot_arg_set(const char *what)
 				nanouniverse = have_args && strstr(args, "metal_nanouniverse=1") != NULL;
 			}
 		}
-		if (!all && (name == NULL || (strcmp(name, "backboardd") != 0 &&
-		    !(nanouniverse && strcmp(name, "nanouniverse_metal_test") == 0)))) {
-			HM_ONCE("%s is not shown the device: the window server alone is (metal_all=1: every process; metal_nanouniverse=1: only nanouniverse_metal_test)\n",
+		const bool nano = nanouniverse && name != NULL &&
+		    (strcmp(name, "nanouniverse_metal_test") == 0 || strcmp(name, "AegirPoster") == 0);
+
+		if (!all && !nano && (name == NULL || strcmp(name, "backboardd") != 0)) {
+			HM_ONCE("%s is not shown the device: the window server alone is (metal_all=1: every process; metal_nanouniverse=1: nanouniverse_metal_test and AegirPoster too)\n",
 			    name ? name : "?");
 			return nil;     /* (not released: before -init, _MTLDevice's -dealloc reads what -init never set) */
 		}
-		if (!all && nanouniverse && name != NULL && strcmp(name, "nanouniverse_metal_test") == 0) {
+		if (!all && nano) {
 			HM_ONCE("%s is shown the device by metal_nanouniverse=1\n", name);
 		}
 	}
@@ -2685,6 +2687,16 @@ hm_boot_arg_set(const char *what)
  * it set rotation 3 over the display surface with NO answered here as well -- so the answer is the truth for whoever
  * does ask, not what keeps backboardd going. */
 - (BOOL)supportsRenderTargetTextureRotation { return NO; }
+
+/* CAMetalLayer asks this before it takes BGR10_XR_sRGB (555), which NanoUniverse's Earth draws in, and raises
+ * "unsupported extended range format" at a NO. hakios-metal serves 554 and 555 as BGRA8 (c_api.cpp, formatOf). The window
+ * server asks as well, to choose its own surfaces' format (CA::OGL::MetalContext::create_surface): it keeps its NO. */
+- (BOOL)supportsExtendedXR10Formats
+{
+	const char *name = getprogname();
+
+	return name != NULL && strcmp(name, "backboardd") != 0;
+}
 
 /* The answer that cannot be nil: see the header. A zeroed struct with an empty name is what Metal's own second cache
  * (the one for `functions`) builds for itself, which is the measurement that says this shape is acceptable; the pipeline

@@ -208,6 +208,8 @@ TEST(c_api_texture_replace_and_read_convert_the_stride) {
     CHECK_EQ(hakios_metal_format_block(70, &bw, &bh, &bb), 1);    // RGBA8Unorm: one texel in 4
     CHECK(bw == 1 && bh == 1 && bb == 4);
     CHECK_EQ(hakios_metal_format_block(3, &bw, &bh, &bb), 0);
+    CHECK_EQ(hakios_metal_format_block(555, &bw, &bh, &bb), 1);   // BGR10_XR_sRGB, served as BGRA8Unorm_sRGB
+    CHECK_EQ(bb, 4u);
     hakios_metal_texture* r8 = hakios_metal_texture_new(d, 2, 10, 3, 2, 1);   // R8Unorm, 3 wide: a 64-byte row
     CHECK(r8 != nullptr);
     if (r8 != nullptr) {

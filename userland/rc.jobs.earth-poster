@@ -1,0 +1,5 @@
+# The Earth poster (AegirPoster, NanoUniverse's client) started without a finger: a long press on the lock screen opens the
+# poster switcher, whose gallery asks it for its picture. Build with REST=1, METAL_PLUGIN=ca, RC_JOBS=rc.jobs.earth-poster and
+# INJECT= giving AegirPoster libhakios.app.dylib, which says what kills it; boot with metal_nanouniverse=1.
+/redwood/bin/sound_test springboard
+/redwood/bin/rwtouch wait 20 hold 0.56 0.65 1200
