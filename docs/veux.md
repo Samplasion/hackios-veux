@@ -5,14 +5,14 @@
 
 | Part | State |
 | --- | --- |
-| CPU, GPU, display | 7 cores with cpufreq, Adreno 619 at 650 MHz, Metal for the window server (from the phone's storage only since 2026-12-08, see step 6; not yet in `boot_b`), zero-copy scanout, hardware brightness |
+| CPU, GPU, display | 7 cores with cpufreq, Adreno 619 at 650 MHz, the window server on OpenGL ES; on Metal (hakios-metal) it is slower and draws some things wrong, see step 6, zero-copy scanout, hardware brightness |
 | Touch, buttons | work; contacts at the screen's edge not done (ios-sweet patch 0071) |
 | Storage, shutdown | root and data volume on `darwin`, clean power-off |
 | Wi-Fi | 2.4 and 5 GHz (VHT80), autoconnect, signal bars |
 | Battery | level and charging state (`battery=3`); a wall charger not tried |
-| Speakers | iOS sound plays in runs from the computer (`sound=4`); on again in the install script, not yet tried from `boot_b` |
-| Haptics | taps and vibrations (`haptic=15`), with short dropouts when the chip is restarted after a bus error |
-| Kernel panic with speakers and haptics | cause found (8 MB for register mappings, 8480 KB needed) and fixed in RAM runs; not yet tried from `boot_b` |
+| Speakers | iOS sound plays, from `boot_b` too (`sound=4`, the user, 2026-12-08) |
+| Haptics | taps and vibrations in runs from the computer (`haptic=15`), also with sound; **not from `boot_b` with sound on** (the user, 2026-12-08) |
+| Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
 | Bluetooth, cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
@@ -498,7 +498,7 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      - After a failed transfer the chip is restarted a second later. `haptic_drop=3` forces one failure as a test
        (`logs/124815-run.log`): 4 restarts, 92 taps and 36 vibrations. Three of the restarts were real
        (`0x04 <- 0x08 NOT ACKNOWLEDGED`): the cause is not known, and the motor is silent for about a second each time.
-   - **Kernel panic with speakers and haptics on: cause found, fixed in RAM runs** (2026-12-08; not yet run from `boot_b`).
+   - **Kernel panic with speakers and haptics on: fixed** (2026-12-08; `boot_b` starts with both on, the user).
      The installed image with `haptic=15 sound=4` stopped about 80 s in with
      `kmem_alloc(..., 1048576, 0x100021): failed with 3 @vm_kern.c:178` (`KERN_NO_SPACE`), in `hakios_speaker_prepare()`
      mapping the pin controller (TLMM); a RAM run failed there on 512 KiB (`logs/120132-run.log.tmp`).
@@ -511,10 +511,9 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        both the two amplifiers ran (`logs/102929-run.log`, `logs/103241-run.log`).
      - Not explained: why some earlier runs with both on did not panic, and who asked for the 3 MiB that failed on 2026-12-06
        (`logs/160618-run.log.tmp`).
-   - **Open: a second run without a restart hangs.** With the arguments above, `./xl run` in a loader that a run had just
-     returned to stopped in the first seconds, two times of two (`logs/102608-run.log.live`, `logs/103515-run.log.live`); the
-     second left the phone in Qualcomm's EDL mode. Not tried with the kernel from before the fix. Restart the phone before
-     each such run (`REBOOT=1`).
+   - A second run without a restart hangs (`logs/102608-run.log.live`, `logs/103515-run.log.live`; the second left the phone in
+     Qualcomm's EDL mode). This is the loader's known limit, not the fix above: `xl` restarts the loader before a second run when
+     `/tmp/darwin-hakios-phone.ran` is there, and a run script that deletes that file must restart the phone itself.
    - The kernel keeps 607 characters of arguments and drops the rest without an error: `logs/102339-run.log` lost
      `haptic=15 sound=4` that way. For `./xl run`, leave `serial_number=` out.
    - **NanoUniverse's shaders** (the Astronomy wallpaper's, out of the IPSW, never committed):
@@ -540,6 +539,13 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      synthetic directory and bindfs; nothing is written to the volume). What was measured or judged by eye in those runs
      was OpenGL ES, whatever this file says of them. With Metal and `modem=1 wifi=1 battery=3 adsp=1 haptic=15 sound=4`: 130 s,
      no panic, no refused draw (`logs/111757-run.log`).
+     - From `boot_b` with Metal (2026-12-08, the user): starts, and sound works; **haptics do not**. Everything is slower than
+       on OpenGL ES; the dock flickers; opening an application flashes cyan, red, yellow and magenta for about 2 s; a
+       screenshot opened in Photos turns grey; Safari's blurred wallpaper and the preview in Settings > Wallpaper are magenta,
+       and that screen flickers; the poster switcher is still black. No cause is known yet.
+     - So the install script leaves Metal out again (OpenGL ES); `METAL=1 tools/mk-veux-install.sh` puts it in.
+     - Once a standalone start has begun, the loader did not answer `oem log` (2026-12-08). For a log of the installed kernel, start
+       it with `fastboot oem run`.
    - **Poster switcher** (uncommitted, the user's experiment in `userland/src/inject_sb.c`): the hooks that kept the lock
      screen's poster switcher and the app switcher's wallpaper overlay away now let them through. The hook is called
      (`logs/135828-run.log`). Not committed: the bug described at `poster_switcher_allowed()` still shows (the user, 2026-12-08;
