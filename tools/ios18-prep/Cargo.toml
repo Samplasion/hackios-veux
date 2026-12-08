@@ -1,0 +1,13 @@
+[package]
+name = "ios18prep"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+# Bergamota's Renegade (MIT): the APFS reader here, and the program renegade-rs, which rewrites the PAC instructions
+renegade = { git = "https://github.com/ry-diffusion/bergamota", rev = "11bca72d80f8776101e23c3a6eaf719df142ecd0" }
+goblin = "0.9"
+
+[workspace]

@@ -137,3 +137,4 @@ cli.mjs
 TRACKER_QUEUE.md
 !/userland/hid/
 /userland/hid/target/
+/tools/ios18-prep/target/

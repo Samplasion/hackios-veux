@@ -41,6 +41,8 @@
 #include <security/mac_policy.h>
 
 void minimac_policy_init(void);
+extern bool hakios_arm64e_enabled(void);
+extern bool hakios_arm64e_proc(struct proc *p);
 
 static int
 miniamfi_vnode_check_signature(__unused struct vnode *vp, __unused struct label *label, __unused cpu_type_t cpu_type,
@@ -87,7 +89,7 @@ miniamfi_vnode_check_signature(__unused struct vnode *vp, __unused struct label 
 #define AMFI_BOOTARG_STATE_NOT_ENFORCING 0x86ULL
 
 static int
-miniamfi_policy_syscall(__unused struct proc *p, int call, user_addr_t arg)
+miniamfi_policy_syscall(struct proc *p, int call, user_addr_t arg)
 {
 	struct {
 		uint64_t input_flags;
@@ -101,6 +103,9 @@ miniamfi_policy_syscall(__unused struct proc *p, int call, user_addr_t arg)
 		return copyout(&state, arg, sizeof(state));
 	}
 	if (call != AMFI_SYSCALL_CHECK_DYLD_POLICY) {
+		if (hakios_arm64e_proc(p)) {
+			printf("miniamfi: request 0x%x from %s[%d]: ENOPOLICY\n", call, p->p_comm, proc_getpid(p));
+		}
 		return ENOPOLICY;               /* what user space got before there was a handler */
 	}
 	error = copyin(arg, &args, sizeof(args));
@@ -234,6 +239,9 @@ minisandbox_policy_syscall(struct proc *p, int call, user_addr_t arg)
 		minisandbox_seen |= 1ULL << call;
 		printf("minisandbox: request %d (first seen from %s[%d]): %s\n", call, p->p_comm, proc_getpid(p),
 		    call == SANDBOX_SYSCALL_CONTAINER_PATH ? "answered" : "allowed");
+	}
+	if (call >= 64 && hakios_arm64e_proc(p)) {
+		printf("minisandbox: request %d from %s[%d]: allowed\n", call, p->p_comm, proc_getpid(p));
 	}
 	if (call == SANDBOX_SYSCALL_CONTAINER_PATH) {
 		return minisandbox_container_path(arg);

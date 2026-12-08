@@ -45,6 +45,8 @@ Fetched at build time, never committed:
   runtime has obligations, which are "to verify" before any distribution (THIRD_PARTY_LICENSES.md, COMPLIANCE.md).
 - QuartzCore's default.metallib for the window server's Metal (tools/ca-metallib.py): Apple's; what you supply from your own Mac or IPSW,
   on your machine, never committed.
+- iOS 18's arm64e programs without pointer authentication (boot-arg arm64e_nopac, in xnu/hakios.patch; tools/ios18-prep): after
+  Bergamota, github.com/ry-diffusion/bergamota at 11bca72 (XNU patches 0131, 0135, 0138, 0139, 0156, APSL 2.0; Renegade, MIT).
 - Bluetooth keyboards (drivers/input/hakios.hidres.c, hakios.hidresource.cpp, APSL 2.0; hid_thread() of userland/src/inject.c, MIT): from
   the same OnePlus 6T's port as the next entry. userland/hid links the crates hidreport and hut (MIT, github.com/hidutils).
 - Bluetooth (drivers/bluetooth/hakios.bt3990.c, hakios.bthci.c, hakios.btsk.c, hakios.bluetooth.cpp, APSL 2.0; userland/src/inject_bt.c and
