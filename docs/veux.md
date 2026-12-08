@@ -550,9 +550,16 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
          `logs/122138-run.log`). It now gets the plain image. Safari, Maps and Settings opened right (`logs/123132-run.log`).
        - The dock as strips of itself, twice in one tour (`logs/121822-run.log`): not seen in three tours without GMEM
          (`metal_gmem_draws=9999`, now in `metal.args`). The fault in GMEM itself is not found.
-       - Slow: single passes of 150 to 250 ms on the GPU, in GMEM and without. Not solved.
-       - Not looked at: the grey screenshot in Photos, the magenta wallpaper in Safari and Settings, scanout with Metal. In Maps
-         the plus sign in "Add" was missing in the last tour.
+       - Slow: single passes of 150 to 250 ms on the GPU, in GMEM and without. Full-screen draws with CoreAnimation's uber shader
+         (32064 instruction words; compiled for one configuration, 64 to 320). The compiled ones were never met again: the key was
+         all 52 bytes of the configuration, and the last word changes from draw to draw (`logs/125832-run.log`). The key is the
+         first 44 now, a program is compiled at the first sight of a configuration, and one in the cache is taken at the
+         first draw without waiting for the compiler. With the cache filled by one tour the worst pass was 30 ms, not
+         249, and nothing was compiled (`logs/131328-run.log` against `logs/123132-run.log`). The first use of something new is still slow once.
+         With flipping, scanout, Wi-Fi, modem, sound and haptics on: 110 s, no panic, no refused draw (`logs/131925-run.log`). Not
+         compared with OpenGL ES by eye yet.
+       - Not looked at: the grey screenshot in Photos, the magenta wallpaper in Safari and Settings. In Maps the plus sign in
+         "Add" was missing in one tour (`logs/123132-run.log`) and there in the last (`logs/131615-run.log`).
      - Haptics: the same installed image (OpenGL ES) started with `fastboot oem run` played 6 taps and a vibration by its log, with
        sound on. Started standalone, that image's haptics are felt
        and it is as smooth as before Metal (the user). Why they were not felt in the Metal image is not known.
@@ -564,8 +571,8 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      (`logs/135828-run.log`). Not committed: the bug described at `poster_switcher_allowed()` still shows (the user, 2026-12-08;
      seen on OpenGL ES, not judged on Metal yet).
    - Pitfalls of the installed image (2026-12-07):
-     - After 6 restarts into HakiOS the phone started Android (the user, 2026-12-08). Likely the bootloader's A/B counter, not read
-       out yet: a slot nobody marks successful has a few tries, and HakiOS does not mark it. `fastboot set_active b` in the
+     - After 6 restarts into HakiOS the phone started Android (the user, 2026-12-08). It is the bootloader's A/B counter:
+       a slot nobody marks successful has 7 starts (`fastboot getvar slot-retry-count:b`), and HakiOS does not mark it. `fastboot set_active b` in the
        stock bootloader fills it again. Marking it from HakiOS would write to the partition table: the user decided against it for now (2026-12-08).
      - `mk-veux-install.sh` packs whatever `userland/root.apfs` is there. A RAM build (no `FLASHBOOT=1`) or a test build
        overwrites it: rebuild with the flash line in the script's header first.

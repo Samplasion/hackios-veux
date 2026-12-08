@@ -30,7 +30,7 @@ std::unique_ptr<CompiledKernel> compileAir(const void*, size_t, std::string* why
     return nullptr;
 }
 
-std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*) {
+std::unique_ptr<CompiledStage> compileStage(const void*, size_t, std::string* why, const FunctionConstants&, uint32_t, const KnownBuffer*, bool) {
     *why = "no compiler in this build: it is linked in with MESA_BUILD= (tools/compiler.mk), and was not";
     return nullptr;
 }
@@ -1276,12 +1276,7 @@ std::unique_ptr<CompiledStage> stageCacheLoad(const std::string& path) {
 }  // namespace
 
 std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, std::string* why, const FunctionConstants& constants, uint32_t iboBase,
-                                           const KnownBuffer* known) {
-    std::lock_guard<std::mutex> g(gCompilerLock);
-    if (theCompiler() == nullptr) {
-        refuse(why, "ir3 has no compiler for chip 0x06030500");
-        return nullptr;
-    }
+                                           const KnownBuffer* known, bool cacheOnly) {
     const std::string name = stageCacheName(bitcode, size, constants, iboBase, known);
     const std::string cached = stageCacheWritable(name);
     if (!cached.empty()) {
@@ -1296,6 +1291,19 @@ std::unique_ptr<CompiledStage> compileStage(const void* bitcode, size_t size, st
             if (dir.empty()) continue;
             if (std::unique_ptr<CompiledStage> s = stageCacheLoad(dir + name)) return s;
         }
+    }
+    if (cacheOnly) {
+        refuse(why, "not in a cache");
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> g(gCompilerLock);
+    if (theCompiler() == nullptr) {
+        refuse(why, "ir3 has no compiler for chip 0x06030500");
+        return nullptr;
+    }
+    // (another thread may have compiled it while this one waited)
+    if (!cached.empty()) {
+        if (std::unique_ptr<CompiledStage> s = stageCacheLoad(cached)) return s;
     }
     std::unique_ptr<CompiledStage> with = compileStageOnce(bitcode, size, why, constants, iboBase, known);
     std::unique_ptr<CompiledStage> chosen;

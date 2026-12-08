@@ -1159,8 +1159,8 @@ hakios_metal_program* hakios_metal_program_new_bitcode_constants(const void* vsB
     return programOf(std::move(vs), std::move(fs), colorPixelFormat);
 }
 
-hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
-                                                     unsigned fsCount, unsigned binding, const void* bytes, size_t length) {
+static hakios_metal_program* specialize(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                        unsigned fsCount, unsigned binding, const void* bytes, size_t length, bool cacheOnly) {
     if (base == nullptr || fsBitcode == nullptr || fsSize == 0 || bytes == nullptr) {
         failed("a specialisation needs the program, its fragment function's bitcode and the buffer's bytes");
         return nullptr;
@@ -1170,7 +1170,7 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
     known.binding = binding;
     known.bytes.assign(static_cast<const uint8_t*>(bytes), static_cast<const uint8_t*>(bytes) + length);
     const Program& was = base->program->program;
-    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), was.fsIboBase, &known);
+    std::unique_ptr<CompiledStage> fs = compileStage(fsBitcode, fsSize, &why, constantsOf(fsConstants, fsCount), was.fsIboBase, &known, cacheOnly);
     if (fs == nullptr) {
         failed(why);
         return nullptr;
@@ -1189,6 +1189,17 @@ hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base
     r->program = std::move(p);
     r->color = base->color;
     return r;
+}
+
+hakios_metal_program* hakios_metal_program_specialize(hakios_metal_program* base, const void* fsBitcode, size_t fsSize, const hakios_metal_constant* fsConstants,
+                                                     unsigned fsCount, unsigned binding, const void* bytes, size_t length) {
+    return specialize(base, fsBitcode, fsSize, fsConstants, fsCount, binding, bytes, length, false);
+}
+
+hakios_metal_program* hakios_metal_program_specialize_cached(hakios_metal_program* base, const void* fsBitcode, size_t fsSize,
+                                                            const hakios_metal_constant* fsConstants, unsigned fsCount, unsigned binding, const void* bytes,
+                                                            size_t length) {
+    return specialize(base, fsBitcode, fsSize, fsConstants, fsCount, binding, bytes, length, true);
 }
 
 unsigned hakios_metal_program_stage_words(hakios_metal_program* p, unsigned stage) {

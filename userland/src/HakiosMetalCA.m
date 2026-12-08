@@ -7830,6 +7830,10 @@ hm_spec_off(void)
 		}
 	}
 	if (_specBinding < 0) return;
+	/* CoreAnimation's FragmentShaderConfig is 52 bytes, and its last word is another at nearly every draw (003c5722, 003c4b36,
+	 * or zeros for one and the same configuration: veux, logs/125832-run.log), so that no program was ever met again. The
+	 * first 44 are the configuration; the rest is left for the shader to read, as it would in the uber shader. */
+	if (_specLength == 52) _specLength = 44;
 	_fsAir = [air retain];
 	_fsConstantCount = count < 64 ? count : 64;
 	memcpy(_fsConstants, constants, _fsConstantCount * sizeof(*constants));
@@ -7855,26 +7859,29 @@ hm_spec_off(void)
 	@synchronized(self) {
 		id have = [_specialised objectForKey:key];
 
-		if ([have isKindOfClass:[NSNumber class]]) {
-			/* Wait for 4 hits before compiling: per-frame animated blur/filter buffers change every frame and
-			 * otherwise queue dozens of 1 s compiles that hog gCompilerLock and freeze unlock/CC for 5+ s. */
-			unsigned hits = [(NSNumber *)have unsignedIntValue] + 1;
-
-			if (hits >= 4) {
-				[_specialised setObject:[NSNull null] forKey:key];
-				start = YES;
-			} else {
-				[_specialised setObject:@(hits) forKey:key];
-			}
-		} else if ([have isKindOfClass:[NSValue class]]) {
+		if ([have isKindOfClass:[NSValue class]]) {
 			found = (hakios_metal_program *)[have pointerValue];
 		} else if (have == nil && [_specialised count] < 256) {
-			[_specialised setObject:@(1) forKey:key];
+			/* one an earlier run compiled is taken at once: a full-screen draw with the uber shader itself is 150 ms on
+			 * the A619 (logs/123132-run.log), reading the cache about 1 */
+			hakios_metal_program *p = hakios_metal_program_specialize_cached(_program, [_fsAir bytes], [_fsAir length], _fsConstants,
+											 _fsConstantCount, (unsigned)_specBinding, [key bytes], [key length]);
+			if (p != NULL) {
+				[_specialised setObject:[NSValue valueWithPointer:p] forKey:key];
+				found = p;
+				if (hm_fps_on()) hm_print("specialise: %s from the cache at its first draw\n", hakios_metal_program_name(_program));
+			} else {
+				/* Compiled at the first sight of it, not the fourth: what is drawn for the first frames of an application's
+				 * launch alone never came to four, so it was never kept and cost the uber shader at every boot. The queue
+				 * gives way to the pipelines' own compilations (hm_fg_compiling), and each content is compiled once ever. */
+				[_specialised setObject:[NSNull null] forKey:key];
+				start = YES;
+			}
 		}
 	}
 	if (start) {
 		dispatch_once(&once, ^{
-			dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0);
+			dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0);
 
 			compiling = dispatch_queue_create("hakios.metal.specialise", attr);
 		});
