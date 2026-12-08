@@ -617,13 +617,16 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
      `MediaCoreUI.MetalContext.shared`) and Safari's Add to Home Screen.
      - A `420f` photo's planes as textures (R8Unorm, RG8Unorm, R32Uint) go through a copy of the plane's rows; `1C0h` and `2C08`
        surfaces are read; a device buffer an AIR kernel leaves unbound reads as 0. The photo poster's editor then shows the picture
-       (it was green). Not yet: its Two-tone and Watercolor styles, and the saved wallpaper is black (`194804`: a `2C08` surface of
-       1024x1 the kernel gives no buffer for, and a texture without shader-read usage in `SBRendererService`). The host tests of
+       (it was green). Its Two-tone and Watercolor styles work since a surface of a program's own memory is read through a
+       copy and a colour target may be sampled (`201837`, by the user's report). Not yet: both previews after Done, and the saved
+       wallpaper, are black, with nothing refused. A guess, not tested: a second texture over a surface is copied from it when it is
+       bound, which may be before the command buffer that writes the first one has put its rows back. The host tests of
        `hakios-metal` were not run for this: they need a Mesa tree for the host that is not here.
      - `PosterBoard` got SIGBUS on the first page of a picture it mapped right after writing it; it reads the file now
        (`inject_app.c`). Why the mapping fails is not known. The poster switcher is still black, with no crash.
      - Screen recording fails in the capture (`replayd`: `didFailWithStatus -12070`), before any encoder.
-     - Weather opens and shows the city and "--". `locationd` is not run, and `weatherd` is never started.
+     - Weather opens and shows the city and "--". It hung in `AMSMescalSession`, waiting for `fairplayd.H2`, which cannot stay here;
+       with that job left out (`mkjobs.py`) the request fails at once (`201837`): the widget shows its error, the app is as before.
    - **Bluetooth**: pairs, and an Apple keyboard types (2026-12-08); no sound yet. `drivers/bluetooth/hakios.bt3990.c` and its companions are the OnePlus 6T's
      (kiwiiiii-eth/hakios-xnu-kernel, `fajita`, `0fc680f`; its README reports AirPods and keyboards on the same kind of chip), with
      veux's serial engine 1 (`0x4a84000`), clocks, GPIO61 to 64 and pm6125 supplies (the file's head has the sources).
@@ -642,7 +645,8 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        start now, without an address until the controller runs (by the user's report the button works).
      - AirPods Pro play, fall behind and go silent. `bt_stat=1` (`194804`): nothing is lost, the link keeps up, and at the silence
        the packets get small, as encoded silence is. `mediaserverd` reports 259 overloads in 80 s of sound ("the driver taking too
-       long", "HAL client proc exceeding io cycle budget"): its audio thread is late. Why is not known.
+       long", "HAL client proc exceeding io cycle budget"): its audio thread is late. Why is not known, nor whether that is
+       what silences it: the overloads are as many while it sounds. The HAL's clock is `mach_absolute_time`, not the controller's.
      - AirDrop needs AWDL (`awdl0`, `wifip2pd`), which nothing here provides.
      - Sound: Apple's `BTAudioHALPlugin.driver`, out of the IPSW, is in the small image's `/hal` with `BT=1`, as in that port. It
        does no harm to the phone's speakers.

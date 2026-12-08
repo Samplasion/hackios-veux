@@ -218,6 +218,11 @@ DENY = ('watchdog', 'CommCenter', 'wifi', 'WiFi', 'bluetooth', 'BTServer', 'loca
         'obliterat', 'storage_mounter', 'com.apple.fud', 'sepd', 'seputil', 'camera', 'ReportCrash',
         'osanalytics', 'lockdown', 'audio', 'jetsamproperties',
         'purplebuddy', 'restore', 'usb', 'accessoryd',
+        # fairplayd.H2 cannot stay (no FairPlayIOKit in this kernel: it exits 0 and is started again every ten seconds), and a
+        # request to it waits for an instance that answers: Weather's AMSMescalSession hung so in AMSFairPlayGetHardwareInfo
+        # (veux, run 194804). Without the job the lookup fails at once. (The same finding: DenialOfGravity/ios-redfin,
+        # phone/store/README.md, 7a34e4d.)
+        'fairplayd.H2',
         'bird',
         # these start, crash and are asked for again, over and over. (aggregated, which was among them, is where
         # Darwin userland 16 keeps its power log -- com.apple.powerlog.plxpclogger.xpc and the rest -- that Settings > Battery

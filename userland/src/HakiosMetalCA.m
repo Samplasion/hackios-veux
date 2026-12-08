@@ -4049,6 +4049,13 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 			}
 		}
 	}
+	/* CoreAnimation samples what it drew into a texture it asked for as a render target alone: SBRendererService's picture of
+	 * a new wallpaper, read back by downsample_4_frag_lph for its blur (run 194804, the draw refused and the wallpaper
+	 * black). Apple's driver does not hold it to the usage, and a colour target here is as readable as any texture. */
+	if ((usage & MTLTextureUsageRenderTarget) && [descriptor textureType] == MTLTextureType2D &&
+	    ([descriptor pixelFormat] < 250 || [descriptor pixelFormat] > 262)) {
+		usage |= MTLTextureUsageShaderRead;
+	}
 	/* Memoryless is a render target an Apple GPU keeps in tile memory alone, its contents undefined past the pass. This GPU
 	 * draws into memory (sysmem), so the texture is given memory like any other: what Metal leaves undefined is kept, which
 	 * is one of the things undefined allows. CoreAnimation asks for these for its blur and backdrop passes, and a refusal
@@ -4147,6 +4154,9 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 		usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
 	}
 	usage &= MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite | MTLTextureUsageRenderTarget;
+	if (usage & MTLTextureUsageRenderTarget) {
+		usage |= MTLTextureUsageShaderRead;     /* what is drawn is sampled too, as below (-newTextureWithDescriptor:) */
+	}
 	/*
 	 * A framebuffer with a rotation (MTLTextureDescriptor's private -rotation, 1 to 3 quarter turns): backboardd makes
 	 * one when an application turns the screen, a 2436 x 1125 texture over the 1125 x 2436 display surface, and draws
@@ -4239,15 +4249,19 @@ hm_compress(MTLTextureDescriptor *descriptor, MTLTextureUsage usage)
 	}
 	/* one plane of a '420f' photo as a texture of its own (R8Unorm luma, RG8Unorm chroma: CoreImage reads and writes
 	 * them so, and PhotosUICore takes the luma four pixels a texel, as R32Uint): its rows through a copy, below */
-	BOOL planar = NO;
-	if (texture == NULL && plane < IOSurfaceGetPlaneCount(surface)) {
+	const BOOL planar = plane < IOSurfaceGetPlaneCount(surface);
+	BOOL copied = NO;
+	if (texture == NULL) {
 		unsigned bw = 0, bh = 0, pixel = 0;
+		const size_t row = planar ? IOSurfaceGetBytesPerRowOfPlane(surface, plane) : IOSurfaceGetBytesPerRow(surface);
 
-		planar = hakios_metal_format_block((unsigned)[descriptor pixelFormat], &bw, &bh, &pixel) && bw == 1 && bh == 1 &&
-			 [descriptor width] * pixel <= IOSurfaceGetBytesPerRowOfPlane(surface, plane) &&
-			 [descriptor height] <= IOSurfaceGetHeightOfPlane(surface, plane);
+		/* ... and any other surface the kernel gives the GPU no memory of (a 1024x1 '2C08' table of CoreImage's) */
+		copied = (planar || (IOSurfaceGetPlaneCount(surface) == 0 && plane == 0)) &&
+			 hakios_metal_format_block((unsigned)[descriptor pixelFormat], &bw, &bh, &pixel) && bw == 1 && bh == 1 &&
+			 [descriptor width] * pixel <= row &&
+			 [descriptor height] <= (planar ? IOSurfaceGetHeightOfPlane(surface, plane) : IOSurfaceGetHeight(surface));
 	}
-	if (texture == NULL && (planar || (IOSurfaceGetPlaneCount(surface) == 0 && plane == 0 && IOSurfaceGetBytesPerRow(surface) % 64 != 0)) &&
+	if (copied &&
 	    ([descriptor usage] == MTLTextureUsageUnknown ||
 	     ([descriptor usage] & ~MTLTextureUsagePixelFormatView & ~MTLTextureUsageShaderRead & ~MTLTextureUsageRenderTarget &
 	      ~MTLTextureUsageShaderWrite) == 0)) {
