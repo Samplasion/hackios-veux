@@ -6,7 +6,8 @@
  * has no IOHIDFamily; that file stands in for the user client, and gives what it is handed to this queue: a device
  * made (its report descriptor), each input report, a device gone. backboardd reads it (userland/src/inject.c,
  * hid_thread()) and posts the keys through its virtual services, as it does the phone's own buttons.
- * A record is a header (type 1 made, 2 a report, 3 gone; the device's number; the length) and that many bytes.
+ * A record is a header (type 1 made, 2 a report, 3 gone; the device's number; the length) and that many bytes (of a device
+ * made: its vendor's number, 4 bytes, and its report descriptor).
  * The 6T, run 91: an ESP32 as a BLE keyboard paired and connected, and typed nothing.
  */
 #include <kern/locks.h>

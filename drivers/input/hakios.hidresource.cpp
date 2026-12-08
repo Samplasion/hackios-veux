@@ -225,7 +225,24 @@ IOHIDResourceDeviceUserClient::externalMethod(uint32_t selector, IOExternalMetho
 		    fProcess, product ? product->getCStringNoCopy() : "?", vendor ? vendor->unsigned32BitValue() : 0,
 		    productID ? productID->unsigned32BitValue() : 0, descriptor ? descriptor->getLength() : 0);
 		if (descriptor != NULL) {
-			hakios_hidres_record(1, fDevice, descriptor->getBytesNoCopy(), descriptor->getLength());
+			const uint8_t * d = (const uint8_t *)descriptor->getBytesNoCopy();
+			uint32_t size = descriptor->getLength(), number = vendor ? vendor->unsigned32BitValue() : 0;
+			uint8_t * made = (uint8_t *)IOMalloc(sizeof(number) + size);
+
+			if (made != NULL) {
+				memcpy(made, &number, sizeof(number));
+				memcpy(made + sizeof(number), d, size);
+				hakios_hidres_record(1, fDevice, made, (uint32_t)sizeof(number) + size);
+				IOFree(made, sizeof(number) + size);
+			}
+			for (uint32_t at = 0; at < size && at < 512; at += 64) {
+				char hex[2 * 64 + 1] = "";
+
+				for (uint32_t i = 0; i < 64 && at + i < size; i++) {
+					snprintf(hex + 2 * i, 3, "%02x", d[at + i]);
+				}
+				hakios_hidres_say("hidres: device %u descriptor +%u: %s\n", fDevice, at, hex);
+			}
 			fMade = true;
 			/* the IOHIDUserDevice IOConnectGetService hands back (above) */
 			if (fNub == NULL && (fNub = OSTypeAlloc(IOService)) != NULL) {

@@ -257,8 +257,10 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 			{ ${LDID:-ldid} -Ssrc/wifipw_test.entitlements obj/wifipw_test 2>/dev/null ||
 			  echo "build.sh: no ldid: wifipw_test is unsigned, and the keychain will refuse it (-34018)"; }
 		# our library for inside stock Darwin programs (the jobs in INJECT are started with it)
+		# (with what Bluetooth's HID reports mean, hid/: Rust; needs cargo and "rustup target add aarch64-apple-ios")
+		(cd hid && cargo build --quiet --release --locked --target aarch64-apple-ios)
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.dylib -framework CoreFoundation -framework IOKit -lobjc \
-			-o obj/libhakios.dylib src/inject.c
+			-Wl,-dead_strip -o obj/libhakios.dylib src/inject.c hid/target/aarch64-apple-ios/release/libhakios_hid.a
 		$DYN -dynamiclib -install_name /redwood/lib/libhakios.sb.dylib -framework CoreFoundation -framework CoreGraphics -framework IOKit -framework IOSurface -lobjc \
 			-o obj/libhakios.sb.dylib src/inject_sb.c
 		# ... the tweak loader of the package manager's prefix (src/inject_tweaks.c): it goes into a
@@ -599,6 +601,14 @@ for f in extensions.plist extensions.plist.sig; do
 	[ -f $DARWIN/rootfs/System/Library/xpc/$f ] && cp $DARWIN/rootfs/System/Library/xpc/$f root/xpc/
 done
 [ -d root/lib/HakiosAudio.driver ] && ln -s /redwood/lib/HakiosAudio.driver root/hal/HakiosAudio.driver
+# ... and with BT=1 Apple's own for Bluetooth headphones and speakers, out of the IPSW (sysimage/select-system.py)
+if [ -n "${BT:-}" ]; then
+	if [ -d $DARWIN/rootfs/System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver ]; then
+		cp -R $DARWIN/rootfs/System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver root/hal/
+	else
+		echo "build.sh: BT=1: no BTAudioHALPlugin.driver in $DARWIN/rootfs (unpack the IPSW again): no Bluetooth sound"
+	fi
+fi
 # Programs and libraries of more than 4 MB (Turnip, UniXNU's Metal on Vulkan: TURNIP=1, M2V=1) live in the system
 # image, in /usr/local/redwood, with a link in their place here: the small image is loaded with the kernel, in the
 # 64 MB the loader takes for both (with them it grew from 6.6 to 26 MB).

@@ -1150,68 +1150,155 @@ input_thread(__unused void *arg)
 }
 
 /*
- * Bluetooth keyboards (the 6T, run 91: an ESP32 as a BLE keyboard connected and typed nothing). bluetoothd makes a HID
- * device of one through IOHIDResource, which the kernel stands in for (drivers/input/hakios.hidresource.cpp) and queues
- * what it is handed on /dev/hakios-hid: a device made (its report descriptor), its input reports, a device gone. Here
- * each keyboard report -- the boot keyboard's layout: modifiers, a reserved byte, six keys, after the report id if the
- * descriptor has ids -- is compared with the one before, and the keys that went down or up are posted as keyboard events
- * (page 7) through a virtual service of a keyboard that is not built in. (From the OnePlus 6T's port. Here the keyboard's
- * device is told apart from the others bluetoothd makes, and its service goes when it goes: iOS shows no keyboard of its own
- * while there is one. Other layouts -- a bit for each key -- media keys and mice are not read.)
+ * Bluetooth keyboards, media keys and mice. bluetoothd makes HID devices of one through IOHIDResource, which the kernel
+ * stands in for (drivers/input/hakios.hidresource.cpp; from the OnePlus 6T's port) and queues what it is handed on
+ * /dev/hakios-hid: a device made (its vendor, 4 bytes, and its report descriptor), its input reports, a device gone. What a report says is read by
+ * ../hid (Rust); here its keys, movements and scrolls are posted through virtual services that are not built in: one for
+ * the keyboards, one for the media keys, one for the mice, each there only while a device that needs it is (iOS shows no
+ * keyboard of its own while there is one). iOS draws a mouse's pointer only with AssistiveTouch on.
  */
 #define HAKIOS_HID_DEVICE       "/dev/hakios-hid"
 #define HID_PAGE_GENERIC_DESKTOP 0x01
+#define HID_USAGE_MOUSE         0x02
 #define HID_USAGE_KEYBOARD      0x06
 #define HID_PAGE_KEYBOARD       0x07
+
+extern IOHIDEventRef IOHIDEventCreateRelativePointerEvent(CFAllocatorRef allocator, uint64_t time, double x, double y, double z,
+    uint32_t buttons, uint32_t old_buttons, uint32_t options);
+extern IOHIDEventRef IOHIDEventCreateScrollEvent(CFAllocatorRef allocator, uint64_t time, double x, double y, double z,
+    uint32_t options);
 
 struct hid_record {
 	uint16_t type, device;
 	uint32_t length;
 };
 
-/* the report id of the keyboard collection (Generic Desktop / Keyboard), 0 if the descriptor has no ids, -1 if no keyboard */
-static int
-keyboard_report_id(const uint8_t *d, uint32_t length)
+/* ../hid/src/lib.rs */
+enum { HID_EVENT_KEY = 1, HID_EVENT_POINTER, HID_EVENT_SCROLL };
+enum { HID_KEYBOARDS, HID_MEDIA, HID_MICE, HID_KINDS };  /* the bits of hakios_hid_kinds() */
+struct hid_event {
+	uint32_t kind, a, b;
+	int32_t x, y;
+};
+struct hid_decoder;
+extern struct hid_decoder *hakios_hid_new(uint32_t vendor, const uint8_t *descriptor, size_t length);
+extern uint32_t hakios_hid_kinds(const struct hid_decoder *decoder);
+extern void hakios_hid_report(struct hid_decoder *decoder, const uint8_t *data, size_t length,
+    void (*post)(void *context, const struct hid_event *event), void *context);
+extern void hakios_hid_free(struct hid_decoder *decoder, void (*post)(void *context, const struct hid_event *event), void *context);
+
+static const struct {
+	const char *name;
+	int page, usage;
+} hid_kinds[HID_KINDS] = {
+	{ "Bluetooth keyboard", HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD },
+	{ "Bluetooth media keys", HID_PAGE_CONSUMER, HID_USAGE_CONSUMER_CONTROL },
+	{ "Bluetooth mouse", HID_PAGE_GENERIC_DESKTOP, HID_USAGE_MOUSE },
+};
+static IOHIDServiceClientRef hid_services[HID_KINDS];
+static struct {
+	uint16_t number;
+	uint32_t kinds;
+	struct hid_decoder *decoder;            /* NULL: a free place */
+} hid_devices[16];
+#define HID_DEVICES     (sizeof(hid_devices) / sizeof(hid_devices[0]))
+
+static void
+hid_post(__unused void *context, const struct hid_event *e)
 {
-	uint32_t page = 0;
-	bool in_keyboard = false, any_id = false;
+	IOHIDServiceClientRef service = NULL;
+	IOHIDEventRef event = NULL;
+	uint64_t now = mach_absolute_time();
 
-	for (uint32_t i = 0; i < length;) {
-		uint8_t prefix = d[i], size = prefix & 3;
-		uint32_t value = 0;
+	switch (e->kind) {
+	case HID_EVENT_KEY:
+		service = hid_services[e->a == HID_PAGE_KEYBOARD ? HID_KEYBOARDS : HID_MEDIA];
+		event = IOHIDEventCreateKeyboardEvent(NULL, now, e->a, e->b, e->x != 0, 0);
+		if (e->a != HID_PAGE_KEYBOARD) {        /* (never what is typed) */
+			static unsigned said;
 
-		if (prefix == 0xfe) {           /* a long item */
-			i += 3 + (i + 1 < length ? d[i + 1] : 0);
-			continue;
-		}
-		size = size == 3 ? 4 : size;
-		for (uint8_t b = 0; b < size && i + 1 + b < length; b++) {
-			value |= (uint32_t)d[i + 1 + b] << (8 * b);
-		}
-		switch (prefix & 0xfc) {
-		case 0x04: page = value; break;                                 /* Usage Page */
-		case 0x08: if (page == HID_PAGE_GENERIC_DESKTOP && value == HID_USAGE_KEYBOARD) { in_keyboard = true; } break;
-		case 0x84:                                                      /* Report ID */
-			any_id = true;
-			if (in_keyboard) {
-				return (int)value;
+			if (said++ < 40) {
+				say("hakios: hid: media key %#x/%#x %s\n", e->a, e->b, e->x ? "down" : "up");
 			}
-			break;
 		}
-		i += 1 + size;
+		break;
+	case HID_EVENT_POINTER:
+		service = hid_services[HID_MICE];
+		event = IOHIDEventCreateRelativePointerEvent(NULL, now, e->x, e->y, 0, e->a, e->b, 0);
+		break;
+	case HID_EVENT_SCROLL:
+		service = hid_services[HID_MICE];
+		event = IOHIDEventCreateScrollEvent(NULL, now, e->y, e->x, 0, 0);
+		break;
 	}
-	return in_keyboard ? (any_id ? -1 : 0) : -1;
+	if (event == NULL) {
+		return;
+	}
+	if (service != NULL) {
+		IOHIDEventSetIntegerValue(event, FIELD_IS_BUILT_IN, 0);
+		IOHIDVirtualServiceClientDispatchEvent(service, event);
+	}
+	CFRelease(event);
+}
+
+/* a service for each kind of device there is, and none for the others */
+static void
+hid_update_services(IOHIDEventSystemClientRef client)
+{
+	uint32_t wanted = 0;
+
+	for (unsigned i = 0; i < HID_DEVICES; i++) {
+		wanted |= hid_devices[i].decoder != NULL ? hid_devices[i].kinds : 0;
+	}
+	for (unsigned k = 0; k < HID_KINDS; k++) {
+		if ((wanted & (1u << k)) && hid_services[k] == NULL) {
+			service_external = true;
+			hid_services[k] = make_service(client, hid_kinds[k].name, hid_kinds[k].page, hid_kinds[k].usage, false);
+			service_external = false;
+			say("hakios: hid: the service \"%s\" %s\n", hid_kinds[k].name, hid_services[k] != NULL ? "is there" : "COULD NOT BE MADE");
+		} else if (!(wanted & (1u << k)) && hid_services[k] != NULL) {
+			IOHIDVirtualServiceClientRemove(hid_services[k]);
+			CFRelease(hid_services[k]);
+			hid_services[k] = NULL;
+			say("hakios: hid: the service \"%s\" is gone\n", hid_kinds[k].name);
+		}
+	}
 }
 
 static void
-send_key(IOHIDServiceClientRef keyboard, uint32_t usage, bool down)
+hid_take(IOHIDEventSystemClientRef client, const struct hid_record *r, const uint8_t *data)
 {
-	IOHIDEventRef event = IOHIDEventCreateKeyboardEvent(NULL, mach_absolute_time(), HID_PAGE_KEYBOARD, usage, down, 0);
+	unsigned i, place = HID_DEVICES;
 
-	if (event != NULL) {
-		IOHIDEventSetIntegerValue(event, FIELD_IS_BUILT_IN, 0);
-		IOHIDVirtualServiceClientDispatchEvent(keyboard, event);
-		CFRelease(event);
+	for (i = 0; i < HID_DEVICES && !(hid_devices[i].decoder != NULL && hid_devices[i].number == r->device); i++) {
+		if (hid_devices[i].decoder == NULL && place == HID_DEVICES) {
+			place = i;
+		}
+	}
+	if (r->type == 2 && i < HID_DEVICES) {
+		hakios_hid_report(hid_devices[i].decoder, data, r->length, hid_post, NULL);
+	} else if (r->type == 3 && i < HID_DEVICES) {
+		hakios_hid_free(hid_devices[i].decoder, hid_post, NULL);
+		hid_devices[i].decoder = NULL;
+		hid_update_services(client);
+	} else if (r->type == 1 && i == HID_DEVICES && r->length >= sizeof(uint32_t)) {
+		uint32_t vendor;
+		memcpy(&vendor, data, sizeof(vendor));
+		struct hid_decoder *decoder = hakios_hid_new(vendor, data + sizeof(vendor), r->length - sizeof(vendor));
+		uint32_t kinds = decoder != NULL ? hakios_hid_kinds(decoder) : 0;
+
+		say("hakios: hid: device %u, a %u-byte report descriptor%s:%s%s%s%s\n", r->device, r->length - (uint32_t)sizeof(vendor),
+		    decoder == NULL ? " that cannot be read" : "", kinds == 0 ? " nothing to post" : "",
+		    (kinds & (1u << HID_KEYBOARDS)) ? " keys" : "", (kinds & (1u << HID_MEDIA)) ? " media keys" : "",
+		    (kinds & (1u << HID_MICE)) ? " a pointer" : "");
+		if (kinds != 0 && place < HID_DEVICES) {
+			hid_devices[place].number = r->device;
+			hid_devices[place].kinds = kinds;
+			hid_devices[place].decoder = decoder;
+			hid_update_services(client);
+		} else if (decoder != NULL) {
+			hakios_hid_free(decoder, hid_post, NULL);
+		}
 	}
 }
 
@@ -1220,17 +1307,14 @@ hid_thread(__unused void *arg)
 {
 	static uint8_t buffer[8192];
 	IOHIDEventSystemClientRef client;
-	IOHIDServiceClientRef keyboard = NULL;
-	uint8_t held[8] = { 0 };                /* the modifiers, a reserved byte, six keys: the last report */
-	int report_id = -1, device = -1, keyboard_device = -1;
-	unsigned said = 0;
+	int device = -1;
 
-	pthread_setname_np("hakios bluetooth keys");
+	pthread_setname_np("hakios bluetooth hid");
 	for (int tries = 0; tries < 120 && (device = open(HAKIOS_HID_DEVICE, O_RDONLY)) < 0; tries++) {
 		sleep(1);
 	}
 	if (device < 0) {
-		say("hakios: keys: %s: %s\n", HAKIOS_HID_DEVICE, strerror(errno));
+		say("hakios: hid: %s: %s\n", HAKIOS_HID_DEVICE, strerror(errno));
 		return NULL;
 	}
 	if (input_services_made != NULL) {
@@ -1239,10 +1323,10 @@ hid_thread(__unused void *arg)
 	}
 	client = IOHIDEventSystemClientCreateWithType(NULL, HID_CLIENT_SIMPLE, NULL);
 	if (client == NULL) {
-		say("hakios: keys: no HID client\n");
+		say("hakios: hid: no HID client\n");
 		return NULL;
 	}
-	IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.keys", NULL));
+	IOHIDEventSystemClientScheduleWithDispatchQueue(client, dispatch_queue_create("hakios.hid", NULL));
 	for (;;) {
 		ssize_t got = read(device, buffer, sizeof(buffer));
 
@@ -1250,7 +1334,7 @@ hid_thread(__unused void *arg)
 			if (got < 0 && errno == EINTR) {
 				continue;
 			}
-			say("hakios: keys: reading %s: %s\n", HAKIOS_HID_DEVICE, got < 0 ? strerror(errno) : "end");
+			say("hakios: hid: reading %s: %s\n", HAKIOS_HID_DEVICE, got < 0 ? strerror(errno) : "end");
 			break;
 		}
 		for (ssize_t at = 0; at + (ssize_t)sizeof(struct hid_record) <= got;) {
@@ -1262,82 +1346,7 @@ hid_thread(__unused void *arg)
 			if (at > got) {
 				break;
 			}
-			if (r.type == 1) {
-				int id = keyboard_report_id(data, r.length);
-
-				say("hakios: keys: device %u: a %u-byte report descriptor; the keyboard's report id %d (-1: no keyboard)\n",
-				    r.device, r.length, id);
-				if (id < 0) {
-					continue;
-				}
-				report_id = id;
-				keyboard_device = r.device;
-				if (keyboard == NULL) {
-					service_external = true;
-					keyboard = make_service(client, "Bluetooth keyboard", HID_PAGE_GENERIC_DESKTOP, HID_USAGE_KEYBOARD, false);
-					service_external = false;
-					say("hakios: keys: the keyboard service %p\n", (void *)keyboard);
-				}
-				memset(held, 0, sizeof(held));
-			} else if (r.type == 2 && keyboard != NULL && r.device == keyboard_device) {
-				const uint8_t *k = data;
-				uint32_t n = r.length;
-
-				if (report_id > 0) {
-					if (n < 1 || k[0] != report_id) {
-						continue;               /* another collection's report (media keys and the like) */
-					}
-					k++;
-					n--;
-				}
-				if (n < 8) {
-					if (said++ < 6) {
-						say("hakios: keys: a report of %u bytes: not the boot keyboard's layout, not read\n", n);
-					}
-					continue;
-				}
-				if (said++ < 6) {
-					say("hakios: keys: report %02x %02x %02x %02x %02x %02x %02x %02x\n", k[0], k[1], k[2], k[3], k[4], k[5],
-					    k[6], k[7]);
-				}
-				for (int bit = 0; bit < 8; bit++) {     /* the modifiers: 0xe0 left control .. 0xe7 right GUI */
-					bool was = held[0] & (1 << bit), is = k[0] & (1 << bit);
-
-					if (was != is) {
-						send_key(keyboard, 0xe0 + (uint32_t)bit, is);
-					}
-				}
-				for (int i = 2; i < 8; i++) {           /* keys let go */
-					if (held[i] > 1 && memchr(k + 2, held[i], 6) == NULL) {
-						send_key(keyboard, held[i], false);
-					}
-				}
-				for (int i = 2; i < 8; i++) {           /* keys pressed */
-					if (k[i] > 1 && memchr(held + 2, k[i], 6) == NULL) {
-						send_key(keyboard, k[i], true);
-					}
-				}
-				memcpy(held, k, 8);
-			} else if (r.type == 3 && r.device == keyboard_device) {
-				if (keyboard != NULL) {
-					for (int bit = 0; bit < 8; bit++) {
-						if (held[0] & (1 << bit)) {
-							send_key(keyboard, 0xe0 + (uint32_t)bit, false);
-						}
-					}
-					for (int i = 2; i < 8; i++) {
-						if (held[i] > 1) {
-							send_key(keyboard, held[i], false);
-						}
-					}
-					IOHIDVirtualServiceClientRemove(keyboard);
-					CFRelease(keyboard);
-					keyboard = NULL;
-				}
-				keyboard_device = -1;
-				memset(held, 0, sizeof(held));
-				say("hakios: keys: device %u gone\n", r.device);
-			}
+			hid_take(client, &r, data);
 		}
 	}
 	close(device);

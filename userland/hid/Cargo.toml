@@ -1,0 +1,18 @@
+[package]
+name = "hakios-hid"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Bluetooth HID reports as key, pointer and scroll events, for hid_thread() in ../src/inject.c"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+hidreport = "0.6"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "debuginfo"

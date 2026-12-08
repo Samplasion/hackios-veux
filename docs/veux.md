@@ -14,7 +14,7 @@
 | Haptics | taps and vibrations (`haptic=15`), from `boot_b` in normal use with sound on (the user, 2026-12-08) |
 | Kernel panic with speakers and haptics | fixed (8 MB for register mappings, 8480 KB needed; now 64 MB); `boot_b` starts with both on |
 | NanoUniverse (Astronomy wallpaper) | a test draw through the Metal plug-in passes; the Earth poster itself compiles its pipelines with `metal_nanouniverse=1`; its picture has not been seen yet |
-| Bluetooth | on, with the Wi-Fi: pairing, and typing with an Apple keyboard; no mice, media keys or sound yet |
+| Bluetooth | on, with the Wi-Fi: pairing, typing, volume and brightness keys with an Apple keyboard; play/pause does nothing yet; mice and sound not tried |
 | Cellular, NFC, camera | not done (the modem boots and answers QMI) |
 
 ## Hardware
@@ -617,8 +617,14 @@ GPU draws through freedreno. From here (the user's plan, 2026-12-05):
        (userland built with `BT=1`). `bt_after=S` (30) is when. The supplies are shared with the Wi-Fi, never voted off.
      - Keyboards: `hakios.hidresource.cpp` stands in for IOHIDFamily's IOHIDResource, `hakios.hidres.c` queues the reports on
        `/dev/hakios-hid` (only `backboardd` may open it), `hid_thread()` in `inject.c` posts the keys. Run 175035, an Apple keyboard
-       (0x4c/0x267, classic Bluetooth): it types. Only the boot keyboard's layout is read; no media keys, no mice.
-     - Not here yet from that port: what AirPods' audio needs beyond this (`BTAudioHALPlugin`).
+       (0x4c/0x267, classic Bluetooth): it types. What a report says is read by `userland/hid` (Rust, the crate `hidreport`): any
+       keyboard layout, media keys, mice; on Apple's keyboards the F-row is what is printed on it, and Fn gives the plain keys.
+       By the user's report (181411, 182236): typing, shortcuts, volume, brightness, search, Fn with backspace, and the screen's own
+       keyboard back when it disconnects. Play/pause, next and previous do nothing, though play/pause is posted: SpringBoard takes
+       them from any sender and hands them to MediaRemote, which is where to look. Fn with left or right posts Home and End:
+       nothing seen. Mice: only the decoder's tests.
+     - Sound: Apple's `BTAudioHALPlugin.driver`, out of the IPSW, is in the small image's `/hal` with `BT=1`, as in that port. It
+       does no harm to the phone's speakers; no headphones tried yet.
      - Another way in, should this one fail: `BT_HCI_TRANSPORT=VIRT:VIRT:PATH` makes `bluetoothd` speak H4 over `PATH-in` and `PATH-out`.
      - `hakios.mpss.c` sends its supplies' voltages under the key `uV`; `hakios_rpm_vote_ldo()` and Linux use `uv`. Likely ignored. Not changed.
      - Runs of 2026-12-08: the chip answers with ROM 0x201, SoC 0x40020150 (165022), which Android's Bluetooth service calls
