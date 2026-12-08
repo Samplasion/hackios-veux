@@ -1,0 +1,22 @@
+# Build with REST=1, RC_JOBS=rc.jobs.nanouniverse, EXTRA=<air_run>, and
+# EXTRA_SHARE=<directory containing NanoUniverse.framework/default.metallib>.
+# air_run draws fragment shaders; the 10 vertex entry points are compile-only.
+# Its 3D texture bindings are unsupported, so two fragment functions will be
+# reported as refused rather than reaching a draw.
+/redwood/bin/air_run --disasm /redwood/share/NanoUniverse.framework/default.metallib aegir_threshold_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_post_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_display_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_starfield_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_earth_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_luna_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_gaseous_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_saturn_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_sprite_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_sprite_sun_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_star_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib aegir_locdot_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib globetrotter_globe_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib globetrotter_lines_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib classic_earth_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib classic_luna_fsh
+/redwood/bin/air_run /redwood/share/NanoUniverse.framework/default.metallib classic_sprite_fsh

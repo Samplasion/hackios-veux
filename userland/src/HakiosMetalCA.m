@@ -2,7 +2,8 @@
  * (hakios) This is vcvkk's plug-in (github.com/vcvkk/darwin-redwood, branch hakios-workspace, userland/src/HakiosMetal.m
  * at eb9fdf5), the one that serves CoreAnimation's window server, with what this tree adds for it: CoreAnimation's
  * shaders chosen by pipeline (hm_bitcode_for()), QuartzCore's pipeline library given a default.metallib, stand-ins for
- * functions the library lacks (hm_stand_ins), and the device shown to the window server alone (metal_all=1: all).
+ * functions the library lacks (hm_stand_ins), and the device shown to the window server alone (metal_all=1: all;
+ * metal_nanouniverse=1: the NanoUniverse test client only).
  * Built instead of hakios-metal's plug-in with METAL_PLUGIN=ca (userland/build.sh); the library it needs comes from
  * tools/ca-metallib.py.
  */
@@ -2402,19 +2403,32 @@ hm_boot_arg_set(const char *what)
 {
 	/* (hakios) the window server alone is shown the device: every other client of this image's Metal (SpringBoard
 	 * through SiriUICore, mediaserverd, ...) finds pipeline libraries made for Apple's GPUs with no default.metallib
-	 * beside them and aborts, while without a device it takes the road it takes today. Boot-arg metal_all=1: all. */
+	 * beside them and aborts, while without a device it takes the road it takes today. Boot-arg metal_all=1: all;
+	 * metal_nanouniverse=1: only nanouniverse_metal_test as well. */
 	{
-		static int all = -1;
+		static int all = -1, nanouniverse = -1;
 		char args[1024] = "";
 		size_t size = sizeof(args) - 1;
 		const char *name = getprogname();
 
-		if (all < 0) {
-			all = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0 && strstr(args, "metal_all=1") != NULL;
+		if (all < 0 || nanouniverse < 0) {
+			int have_args = sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0;
+
+			if (all < 0) {
+				all = have_args && strstr(args, "metal_all=1") != NULL;
+			}
+			if (nanouniverse < 0) {
+				nanouniverse = have_args && strstr(args, "metal_nanouniverse=1") != NULL;
+			}
 		}
-		if (!all && (name == NULL || strcmp(name, "backboardd") != 0)) {
-			HM_ONCE("%s is not shown the device: the window server alone is (metal_all=1: every process)\n", name ? name : "?");
+		if (!all && (name == NULL || (strcmp(name, "backboardd") != 0 &&
+		    !(nanouniverse && strcmp(name, "nanouniverse_metal_test") == 0)))) {
+			HM_ONCE("%s is not shown the device: the window server alone is (metal_all=1: every process; metal_nanouniverse=1: only nanouniverse_metal_test)\n",
+			    name ? name : "?");
 			return nil;     /* (not released: before -init, _MTLDevice's -dealloc reads what -init never set) */
+		}
+		if (!all && nanouniverse && name != NULL && strcmp(name, "nanouniverse_metal_test") == 0) {
+			HM_ONCE("%s is shown the device by metal_nanouniverse=1\n", name);
 		}
 	}
 	/* (hakios) metal_m2v=1: the device is UniXNU's Metal on Vulkan instead (AdrenoMetal's frontend over metal2vulkan

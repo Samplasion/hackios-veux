@@ -1,0 +1,6 @@
+# Build with REST=1, METAL_PLUGIN=ca, NANOUNIVERSE=1,
+# RC_JOBS=rc.jobs.nanouniverse-metal, and EXTRA_SHARE=<folder containing NanoUniverse.framework>.
+# Also stage ca-share and boot with gpu=1 metal=1 metal_nanouniverse=1
+# ca_metallib=/redwood/share/ca-share/QuartzCore-default.metallib. The extra boot arg exposes Metal only to this test
+# client in addition to backboardd; the QuartzCore library keeps the window server's Metal path usable.
+/redwood/bin/nanouniverse_metal_test

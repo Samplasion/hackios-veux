@@ -53,6 +53,8 @@
 #                      M2V=1        (with TURNIP=1) and UniXNU's Metal on Vulkan (tools/mk-m2v.sh: AdrenoMetal's
 #                                   frontend over metal2vulkan), in bin/m2v_test, which opens it as a Metal device
 #                                   and draws (src/m2v_test.m; RC_JOBS=rc.jobs.m2vtest)
+#                      NANOUNIVERSE=1 builds src/nanouniverse_metal_test.m for METAL_PLUGIN=ca; its job loads and
+#                                   renders the classic_sprite stages from NanoUniverse.framework's default.metallib
 #                      ADSP=1       with the audio DSP's firmware from ../fw-audio in fw/ (20 MB; for the
 #                                   kernel's adsp_step=N, drivers/audio/hakios.adsp.c, which runs before the root is
 #                                   mounted). Not beside GL=1: the two do not fit the 64 MB the loader takes with
@@ -218,6 +220,13 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 		$DYN -fobjc-arc -Wno-deprecated-declarations -framework Foundation -framework CoreGraphics \
 			-framework CoreImage -framework IOKit -framework Metal -framework OpenGLES \
 			-lMobileGestalt -o obj/metal_test src/metal_test.m
+		if [ "${NANOUNIVERSE:-}" = 1 ]; then
+			if [ "${METAL_PLUGIN:-}" != ca ]; then
+				echo "build.sh: NANOUNIVERSE=1 requires METAL_PLUGIN=ca" >&2
+				exit 1
+			fi
+			$DYN -fobjc-arc -framework Foundation -framework Metal -o obj/nanouniverse_metal_test src/nanouniverse_metal_test.m
+		fi
 		# what CoreAnimation and UIKit believe the screen's frame rate is (src/fps_info.m)
 		$DYN -fobjc-arc -framework Foundation -framework QuartzCore -o obj/fps_info src/fps_info.m
 		$DYN -o obj/shm_test src/shm_test.c
@@ -357,6 +366,7 @@ if [ -d $DARWIN/rootfs/usr/lib ]; then
 	[ -f obj/cg_test ] && cp obj/cg_test root/bin/
 	[ -f obj/shm_test ] && cp obj/shm_test root/bin/
 	[ -f obj/apfs_mmap_test ] && cp obj/apfs_mmap_test root/bin/
+	[ -f obj/nanouniverse_metal_test ] && cp obj/nanouniverse_metal_test root/bin/
 	[ -f obj/vol_ls ] && cp obj/vol_ls root/bin/
 	[ -f obj/snap_test ] && cp obj/snap_test root/bin/
 	[ -f obj/font_test ] && cp obj/font_test root/bin/

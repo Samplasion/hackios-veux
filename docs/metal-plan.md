@@ -14,6 +14,7 @@ Everything below the next section is the record of how it went, with the dates, 
 | QuartzCore's `default.metallib`, which this system has not got | `tools/ca-metallib.py` makes it on your machine, from QuartzCore's own variants and a later CoreAnimation's library you supply |
 | `metal=1` kills the window server | no longer: `tools/metal-run.sh` runs with it on, and it is still off by default |
 | Whether the framebuffer counts frames | it does, every 5 s (`tools/metal-run.sh`'s summary); `tools/frames.py` counts them per gesture from the `tl:` lines |
+| A direct NanoUniverse Metal client | `userland/src/nanouniverse_metal_test.m` is a runnable test for the `classic_sprite` pair with synthetic geometry, uniforms and texture data; `metal_nanouniverse=1` exposes Metal only to that client in addition to `backboardd`, and the QuartzCore library must be staged for the window server. Its on-device draw is still unverified (the one run on veux had no log: docs/veux.md, Order step 6), and it does not reconstruct the framework's own client-side pipeline setup |
 
 Read `docs/ru/metal.md` (why Metal is not simply missing, and what is on each side of the wall) and `docs/air.md` (the
 shader compiler) first. The rest of this file is the order of work, with how each step is checked and where.
