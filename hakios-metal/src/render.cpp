@@ -3294,7 +3294,11 @@ void CommandBuffer::closePass() {
             if ((every || cleared || ((open_->written >> i) & 1)) && sa != StoreAction::kDontCare) store |= 1u << i;
         }
         uint64_t vsc = 0;
-        if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk()) {
+        // The visibility streams only for tiles from the window's corner on: the VSC counts its bins from (0, 0) (fd6's binning pass
+        // has its scissor there), so with tiles from the draws' own corner each was given another's draws. veux's dock, redrawn alone,
+        // came out as strips of itself (logs/142125-run.log; not without the streams, 142331, nor over the whole window, 142537).
+        const bool fromCorner = plan.x0 == 0 && plan.y0 == 0;
+        if ((open_->options.gmemBinning || gmemBinning_) && queue_.binningOk() && fromCorner) {
             std::shared_ptr<Buffer> v = queue_.vscBuffer(&why);
             if (v == nullptr) {
                 open_.reset();
